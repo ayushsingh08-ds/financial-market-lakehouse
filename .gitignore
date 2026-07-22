@@ -1,0 +1,63 @@
+# ==============================================================================
+# FINANCIAL MARKET LAKEHOUSE GITIGNORE CONFIGURATION
+# ==============================================================================
+
+# --- Python & Bytecode ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+.coverage
+htmlcov/
+.ipynb_checkpoints/
+*.egg-info/
+.eggs/
+
+# --- Virtual Environments ---
+venv/
+.venv/
+env/
+ENV/
+
+# --- Environment Variables & Secrets ---
+.env
+.env.local
+.env.*
+!.env.example
+
+# --- Airflow Runtime Junk ---
+airflow/logs/
+airflow/airflow-webserver.pid
+airflow/airflow.cfg
+airflow/airflow.db
+
+# --- dbt (Data Build Tool) Artifacts ---
+dbt/target/
+dbt/dbt_packages/
+dbt/logs/
+dbt/dbt_modules/
+
+# --- Local Databases & DuckDB ---
+*.duckdb
+*.duckdb.wal
+*.db
+metadata/*.duckdb
+metadata/*.duckdb.wal
+
+# --- Data Lakehouse Local Storage ---
+# Ignore data files, preserve folder structure via .gitkeep
+storage/bronze/*
+!storage/bronze/.gitkeep
+storage/silver/*
+!storage/silver/.gitkeep
+storage/gold/*
+!storage/gold/.gitkeep
+
+# --- IDEs & OS Junk ---
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
