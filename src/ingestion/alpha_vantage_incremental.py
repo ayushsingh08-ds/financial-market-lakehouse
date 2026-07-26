@@ -1,0 +1,309 @@
+"""Alpha Vantage incremental market data ingestion module.
+
+Queries Alpha Vantage TIME_SERIES_DAILY endpoint for daily market records,
+filters records newer than the DuckDB high-watermark timestamp, normalizes attributes
+to canonical market schema, partitions raw JSON into Bronze layer storage, and updates audit state.
+"""
+
+import time
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+import pandas as pd
+import requests
+
+from src.common.config import settings
+from src.common.logger import get_logger
+from src.common.schemas import (
+    COL_CLOSE,
+    COL_DATE,
+    COL_HIGH,
+    COL_LOW,
+    COL_OPEN,
+    COL_SOURCE,
+    COL_SYMBOL,
+    COL_VOLUME,
+    validate_market_data_schema,
+)
+from src.common.storage import build_partition_path, write_json
+from src.ingestion.metadata import (
+    complete_run,
+    fail_run,
+    get_last_processed,
+    start_run,
+)
+
+logger = get_logger(__name__)
+
+INCREMENTAL_SYMBOLS: List[str] = ["AAPL", "MSFT", "GOOG", "AMZN", "META", "NVDA", "TSLA"]
+ALPHA_VANTAGE_BASE_URL: str = "https://www.alphavantage.co/query"
+
+
+def fetch_alpha_vantage_daily(
+    symbol: str,
+    api_key: str,
+    max_retries: int = 3,
+    backoff_factor: float = 2.0,
+) -> Dict[str, Any]:
+    """Fetch daily time series data from Alpha Vantage API with rate-limit retries.
+
+    Args:
+        symbol: Ticker symbol (e.g. 'AAPL').
+        api_key: Alpha Vantage API key string.
+        max_retries: Maximum retry attempts for API calls.
+        backoff_factor: Multiplicative factor for retry delays.
+
+    Returns:
+        Dict[str, Any]: Raw JSON response payload from Alpha Vantage.
+
+    Raises:
+        ValueError: If API key is missing or response contains API errors.
+        RuntimeError: If requests fail after all retries.
+    """
+    if not api_key:
+        raise ValueError("ALPHA_VANTAGE_API_KEY environment variable is not set. Get a free real API key at https://www.alphavantage.co/support/#api-key and set it in your .env file.")
+
+    params = {
+        "function": "TIME_SERIES_DAILY",
+        "symbol": symbol,
+        "apikey": api_key,
+        "outputsize": "compact",  # Returns latest 100 data points
+    }
+
+    for attempt in range(1, max_retries + 1):
+        start_time = time.time()
+        try:
+            logger.info(f"Fetching Alpha Vantage data for '{symbol}' (attempt {attempt}/{max_retries})...")
+            response = requests.get(ALPHA_VANTAGE_BASE_URL, params=params, timeout=10)
+            latency = round(time.time() - start_time, 3)
+
+            response.raise_for_status()
+            data = response.json()
+
+            # Handle rate limit notes or API error messages returned in 200 OK payloads
+            if "Note" in data:
+                logger.warning(f"Alpha Vantage rate limit note received for '{symbol}': {data['Note']}")
+                if attempt == max_retries:
+                    raise RuntimeError(f"Rate limit exceeded for '{symbol}': {data['Note']}")
+                time.sleep(backoff_factor ** attempt)
+                continue
+
+            if "Error Message" in data:
+                raise ValueError(f"Alpha Vantage API error for '{symbol}': {data['Error Message']}")
+
+            if "Time Series (Daily)" not in data:
+                raise ValueError(f"Unexpected Alpha Vantage payload structure for '{symbol}': {list(data.keys())}")
+
+            logger.info(f"Successfully fetched Alpha Vantage payload for '{symbol}' [latency={latency}s].")
+            return data
+
+        except requests.RequestException as err:
+            latency = round(time.time() - start_time, 3)
+            logger.warning(
+                f"Attempt {attempt}/{max_retries} failed for '{symbol}' [latency={latency}s]: {str(err)}"
+            )
+            if attempt == max_retries:
+                raise RuntimeError(f"Exhausted retries for '{symbol}' API request: {str(err)}") from err
+            time.sleep(backoff_factor ** attempt)
+
+    raise RuntimeError(f"Failed to fetch Alpha Vantage data for '{symbol}' after {max_retries} retries.")
+
+
+def parse_and_filter_daily_payload(
+    payload: Dict[str, Any],
+    symbol: str,
+    last_processed: Optional[datetime] = None,
+) -> pd.DataFrame:
+    """Parse Alpha Vantage raw JSON payload and filter records newer than last_processed.
+
+    Args:
+        payload: Raw JSON response dict.
+        symbol: Ticker symbol.
+        last_processed: Optional high-watermark timestamp cutoff.
+
+    Returns:
+        pd.DataFrame: Normalized DataFrame containing records newer than last_processed.
+    """
+    time_series = payload.get("Time Series (Daily)", {})
+    if not time_series:
+        logger.info(f"No daily records found in payload for symbol '{symbol}'.")
+        return pd.DataFrame(columns=validate_market_data_schema.__doc__)  # Return empty structure
+
+    rows: List[Dict[str, Any]] = []
+    ingestion_ts = datetime.now(timezone.utc).isoformat()
+
+    for date_str, metrics in time_series.items():
+        record_date = pd.to_datetime(date_str)
+
+        # Apply high-watermark filter if last_processed timestamp exists
+        if last_processed and record_date <= last_processed:
+            continue
+
+        rows.append(
+            {
+                COL_SYMBOL: symbol,
+                COL_DATE: date_str,
+                COL_OPEN: float(metrics.get("1. open", 0.0)),
+                COL_HIGH: float(metrics.get("2. high", 0.0)),
+                COL_LOW: float(metrics.get("3. low", 0.0)),
+                COL_CLOSE: float(metrics.get("4. close", 0.0)),
+                COL_VOLUME: int(metrics.get("5. volume", 0)),
+                "ingestion_timestamp": ingestion_ts,
+                COL_SOURCE: "alpha_vantage",
+            }
+        )
+
+    if not rows:
+        logger.info(f"No new records found for symbol '{symbol}' after watermark date {last_processed}.")
+        return pd.DataFrame(columns=[
+            COL_SYMBOL, COL_DATE, COL_OPEN, COL_HIGH, COL_LOW, COL_CLOSE,
+            COL_VOLUME, "ingestion_timestamp", COL_SOURCE
+        ])
+
+    df = pd.DataFrame(rows)
+    return validate_market_data_schema(df)
+
+
+def save_bronze_json(df: pd.DataFrame, base_dir: Optional[Path] = None) -> int:
+    """Partition raw canonical records as JSON under Bronze layer storage.
+
+    Args:
+        df: Canonical market DataFrame.
+        base_dir: Target Bronze directory path.
+
+    Returns:
+        int: Total saved partition files count.
+    """
+    if df.empty:
+        return 0
+
+    target_base = base_dir or settings.BRONZE_DIR
+    records = df.to_dict(orient="records")
+    saved_files = 0
+
+    date_groups: Dict[str, List[Dict[str, Any]]] = {}
+    for record in records:
+        date_str = str(record[COL_DATE])[:10]
+        date_groups.setdefault(date_str, []).append(record)
+
+    for date_str, group_records in date_groups.items():
+        partition_dir = build_partition_path(target_base, date_str)
+        file_path = partition_dir / f"alpha_vantage_raw_{date_str}.json"
+
+        existing_records = []
+        if file_path.exists():
+            try:
+                import json
+                with open(file_path, "r", encoding="utf-8") as f:
+                    existing_records = json.load(f)
+            except Exception:
+                existing_records = []
+
+        combined_records = existing_records + group_records
+        write_json(combined_records, file_path)
+        saved_files += 1
+
+    return saved_files
+
+
+def run_incremental(
+    symbols: Optional[List[str]] = None,
+    api_key: Optional[str] = None,
+    run_id: Optional[str] = None,
+    bronze_dir: Optional[Path] = None,
+    db_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Execute incremental Alpha Vantage market data ingestion pipeline.
+
+    Args:
+        symbols: Ticker symbols list (defaults to INCREMENTAL_SYMBOLS).
+        api_key: Alpha Vantage API key (defaults to settings.ALPHA_VANTAGE_API_KEY).
+        run_id: Unique execution identifier.
+        bronze_dir: Optional target Bronze directory.
+        db_path: Optional metadata DuckDB database path.
+
+    Returns:
+        Dict[str, Any]: Pipeline execution summary metrics.
+    """
+    target_symbols = symbols or INCREMENTAL_SYMBOLS
+    key = api_key or settings.ALPHA_VANTAGE_API_KEY
+    pipeline_name = "alpha_vantage_incremental"
+    execution_id = run_id or f"inc_{uuid.uuid4().hex[:8]}"
+    start_time = time.time()
+
+    logger.info(
+        f"Starting Alpha Vantage incremental ingestion [run_id={execution_id}, "
+        f"symbols={target_symbols}]"
+    )
+
+    # 1. Fetch high-watermark timestamp from DuckDB metadata store
+    last_processed = get_last_processed(pipeline_name, db_path=db_path)
+    logger.info(f"High-watermark timestamp for '{pipeline_name}': {last_processed}")
+
+    start_run(execution_id, pipeline_name, db_path=db_path)
+
+    total_rows = 0
+    symbol_metrics: Dict[str, int] = {}
+    max_date_processed: Optional[datetime] = last_processed
+
+    try:
+        for symbol in target_symbols:
+            raw_payload = fetch_alpha_vantage_daily(
+                symbol=symbol,
+                api_key=key,
+                max_retries=settings.MAX_RETRIES,
+                backoff_factor=settings.RETRY_BACKOFF_FACTOR,
+            )
+            df_new = parse_and_filter_daily_payload(raw_payload, symbol, last_processed=last_processed)
+
+            if not df_new.empty:
+                save_bronze_json(df_new, base_dir=bronze_dir)
+                rows_count = len(df_new)
+                total_rows += rows_count
+                symbol_metrics[symbol] = rows_count
+
+                latest_date = pd.to_datetime(df_new[COL_DATE]).max().to_pydatetime()
+                if max_date_processed is None or latest_date > max_date_processed:
+                    max_date_processed = latest_date
+            else:
+                symbol_metrics[symbol] = 0
+
+            logger.info(f"Ingested {symbol_metrics[symbol]} incremental records for '{symbol}'.")
+
+        duration = round(time.time() - start_time, 2)
+        watermark = max_date_processed or datetime.now()
+
+        # 2. Update audit state and watermark in metadata database
+        complete_run(
+            run_id=execution_id,
+            pipeline_name=pipeline_name,
+            last_processed_timestamp=watermark,
+            rows_ingested=total_rows,
+            status="SUCCESS",
+            notes=f"Ingested {total_rows} new records across {len(target_symbols)} symbols in {duration}s",
+            db_path=db_path,
+        )
+
+        logger.info(
+            f"Completed Alpha Vantage incremental ingestion [run_id={execution_id}, "
+            f"total_rows={total_rows}, duration={duration}s]"
+        )
+
+        return {
+            "run_id": execution_id,
+            "status": "SUCCESS",
+            "total_rows": total_rows,
+            "symbol_metrics": symbol_metrics,
+            "duration_seconds": duration,
+        }
+
+    except Exception as err:
+        error_msg = f"Alpha Vantage incremental ingestion failed: {str(err)}"
+        logger.error(error_msg)
+        fail_run(execution_id, pipeline_name, error_msg, db_path=db_path)
+        raise RuntimeError(error_msg) from err
+
+
+if __name__ == "__main__":
+    run_incremental()

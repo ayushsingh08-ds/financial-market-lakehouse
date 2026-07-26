@@ -22,7 +22,7 @@ down: ## Stop local infrastructure containers
 	docker compose down
 
 test: ## Run tests
-	pytest
+	python -m pytest
 
 lint: ## Check code formatting and style
 	flake8 src tests

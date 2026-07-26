@@ -1,0 +1,24 @@
+# ==============================================================================
+# FINANCIAL MARKET LAKEHOUSE - PROMETHEUS SCRAPE CONFIGURATION
+# ==============================================================================
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  # Scrape Prometheus internal metrics
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']
+
+  # Scrape Airflow webserver/statsd exporter metrics
+  - job_name: 'airflow'
+    metrics_path: '/metrics'
+    static_configs:
+      - targets: ['airflow-webserver:8080']
+
+  # Scrape custom pipeline application metrics
+  - job_name: 'lakehouse_pipeline'
+    static_configs:
+      - targets: ['host.docker.internal:8000']

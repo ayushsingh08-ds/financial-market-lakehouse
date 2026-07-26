@@ -1,0 +1,138 @@
+"""Great Expectations data quality runner module.
+
+Loads raw Bronze layer JSON batches, runs the market data expectation suite,
+logs formatted validation statistics, and halts pipeline execution on data contract violations.
+"""
+
+import json
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+import great_expectations as ge
+import pandas as pd
+
+from src.common.config import settings
+from src.common.logger import get_logger
+
+logger = get_logger(__name__)
+
+DEFAULT_SUITE_PATH: Path = (
+    Path(__file__).resolve().parent / "expectations" / "market_data_suite.json"
+)
+
+
+def load_latest_bronze_batch(bronze_dir: Optional[Path] = None) -> pd.DataFrame:
+    """Load latest raw JSON records from Bronze layer partition directories.
+
+    Args:
+        bronze_dir: Optional target Bronze directory. Defaults to settings.BRONZE_DIR.
+
+    Returns:
+        pd.DataFrame: Combined DataFrame of Bronze layer records.
+
+    Raises:
+        FileNotFoundError: If no JSON data files are found under Bronze directory.
+    """
+    target_dir = bronze_dir or settings.BRONZE_DIR
+    json_files: List[Path] = sorted(list(target_dir.rglob("*.json")))
+
+    if not json_files:
+        raise FileNotFoundError(f"No Bronze layer JSON files found under {target_dir}")
+
+    logger.info(f"Discovered {len(json_files)} Bronze JSON payload files for validation.")
+    records: List[Dict[str, Any]] = []
+
+    for file_path in json_files:
+        try:
+            with open(file_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, list):
+                    records.extend(data)
+                elif isinstance(data, dict):
+                    records.append(data)
+        except Exception as err:
+            logger.warning(f"Failed to read Bronze file '{file_path}': {str(err)}")
+
+    if not records:
+        raise ValueError(f"No readable data records extracted from Bronze files in {target_dir}")
+
+    df = pd.DataFrame(records)
+    logger.info(f"Successfully loaded {len(df)} records from Bronze storage.")
+    return df
+
+
+def run_validation(
+    df: Optional[pd.DataFrame] = None,
+    suite_path: Optional[Path] = None,
+    bronze_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Execute Great Expectations suite against input market DataFrame or latest Bronze batch.
+
+    Args:
+        df: Optional pandas DataFrame to validate. Loads Bronze batch if None.
+        suite_path: Optional path to expectation suite JSON file.
+        bronze_dir: Optional custom Bronze directory path.
+
+    Returns:
+        Dict[str, Any]: Validation summary results dictionary.
+
+    Raises:
+        ValueError: If validation fails contract expectations.
+    """
+    data_to_validate = df if df is not None else load_latest_bronze_batch(bronze_dir=bronze_dir)
+
+    if data_to_validate.empty:
+        raise ValueError("Cannot run data quality validation on an empty DataFrame.")
+
+    target_suite_path = suite_path or DEFAULT_SUITE_PATH
+    if not target_suite_path.exists():
+        raise FileNotFoundError(f"Expectation suite JSON file not found at {target_suite_path}")
+
+    with open(target_suite_path, "r", encoding="utf-8") as f:
+        suite_dict = json.load(f)
+
+    # Wrap pandas DataFrame in Great Expectations dataset
+    ge_dataset = ge.from_pandas(data_to_validate)
+    
+    # Run validation expectations against dataset
+    validation_result = ge_dataset.validate(
+        expectation_suite=suite_dict,
+        catch_exceptions=True,
+    )
+
+    stats = validation_result.statistics
+    evaluated_expectations = stats.get("evaluated_expectations", 0)
+    successful_expectations = stats.get("successful_expectations", 0)
+    unsuccessful_expectations = stats.get("unsuccessful_expectations", 0)
+    success_percent = stats.get("success_percent", 0.0)
+
+    summary = {
+        "success": validation_result.success,
+        "evaluated_expectations": evaluated_expectations,
+        "successful_expectations": successful_expectations,
+        "unsuccessful_expectations": unsuccessful_expectations,
+        "success_percent": success_percent,
+    }
+
+    logger.info(
+        f"Data Quality Validation Summary: Success={validation_result.success} | "
+        f"Passed={successful_expectations}/{evaluated_expectations} ({success_percent:.1f}%)"
+    )
+
+    if not validation_result.success:
+        failed_details = []
+        for result in validation_result.results:
+            if not result.success:
+                failed_details.append(
+                    f"Expectation '{result.expectation_config.expectation_type}' "
+                    f"on kwargs {result.expectation_config.kwargs} failed."
+                )
+
+        failure_msg = "Data quality contract validation failed:\n" + "\n".join(failed_details)
+        logger.error(failure_msg)
+        raise ValueError(failure_msg)
+
+    return summary
+
+
+if __name__ == "__main__":
+    run_validation()

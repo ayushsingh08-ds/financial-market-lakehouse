@@ -1,0 +1,50 @@
+version: 2
+
+models:
+  - name: dim_symbols
+    description: "Dimension table containing unique market ticker symbols"
+    columns:
+      - name: symbol
+        tests:
+          - not_null
+          - unique
+
+  - name: fct_daily_prices
+    description: "Fact table containing daily market prices and volumes"
+    columns:
+      - name: symbol
+        tests:
+          - not_null
+      - name: date
+        tests:
+          - not_null
+
+  - name: fct_daily_returns
+    description: "Fact table containing daily closing prices and daily percentage returns"
+    columns:
+      - name: symbol
+        tests:
+          - not_null
+      - name: date
+        tests:
+          - not_null
+
+  - name: fct_moving_averages
+    description: "Fact table containing 7-day, 20-day, 50-day moving averages and 20-day volatility"
+    columns:
+      - name: symbol
+        tests:
+          - not_null
+      - name: date
+        tests:
+          - not_null
+
+  - name: agg_monthly_summary
+    description: "Monthly aggregated summary metrics by symbol"
+    columns:
+      - name: symbol
+        tests:
+          - not_null
+      - name: month_start
+        tests:
+          - not_null

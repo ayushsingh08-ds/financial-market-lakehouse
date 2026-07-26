@@ -1,0 +1,15 @@
+# ==============================================================================
+# GRAFANA AUTOMATED DASHBOARD PROVIDER PROVISIONING
+# ==============================================================================
+
+apiVersion: 1
+
+providers:
+  - name: 'Market Lakehouse Dashboards'
+    orgId: 1
+    folder: 'Financial Lakehouse'
+    type: file
+    disableDeletion: false
+    editable: true
+    options:
+      path: /var/lib/grafana/dashboards

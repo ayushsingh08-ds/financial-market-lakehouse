@@ -1,0 +1,105 @@
+{
+  "annotations": {
+    "list": []
+  },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 0,
+  "id": null,
+  "links": [],
+  "liveNow": false,
+  "panels": [
+    {
+      "title": "Pipeline Execution Duration (Seconds)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "id": 1,
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "editorMode": "code",
+          "expr": "rate(pipeline_duration_seconds_sum[5m]) / rate(pipeline_duration_seconds_count[5m])",
+          "legendFormat": "{{pipeline_name}} ({{status}})",
+          "range": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "title": "Ingested Rows Total",
+      "type": "stat",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "id": 2,
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "editorMode": "code",
+          "expr": "sum(ingestion_rows_total) by (symbol, source)",
+          "legendFormat": "{{symbol}} ({{source}})",
+          "range": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "title": "Data Quality Validation Failures",
+      "type": "stat",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 8 },
+      "id": 3,
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "editorMode": "code",
+          "expr": "sum(validation_failures_total) by (pipeline_name, suite_name)",
+          "legendFormat": "{{pipeline_name}} - {{suite_name}}",
+          "range": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "title": "API Request Latency (Seconds)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 8 },
+      "id": 4,
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "editorMode": "code",
+          "expr": "rate(api_latency_seconds_sum[5m]) / rate(api_latency_seconds_count[5m])",
+          "legendFormat": "{{api_name}} ({{symbol}})",
+          "range": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "title": "Task Retry Count",
+      "type": "stat",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 8 },
+      "id": 5,
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "editorMode": "code",
+          "expr": "sum(task_retry_count_total) by (pipeline_name, task_id)",
+          "legendFormat": "{{task_id}}",
+          "range": true,
+          "refId": "A"
+        }
+      ]
+    }
+  ],
+  "refresh": "10s",
+  "schemaVersion": 38,
+  "style": "dark",
+  "tags": ["financial", "lakehouse", "monitoring"],
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "Financial Market Lakehouse Pipeline Monitoring",
+  "uid": "market_lakehouse_monitoring"
+}

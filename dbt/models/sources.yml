@@ -1,0 +1,8 @@
+version: 2
+
+sources:
+  - name: silver_layer
+    description: "Silver layer clean partitioned Parquet files"
+    tables:
+      - name: silver_market_data
+        description: "Partitioned Parquet market records"

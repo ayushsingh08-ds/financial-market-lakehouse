@@ -1,0 +1,18 @@
+version: 2
+
+models:
+  - name: stg_prices
+    description: "Staged and typed market price records from Silver Parquet layer"
+    columns:
+      - name: symbol
+        description: "Ticker symbol string"
+        tests:
+          - not_null
+      - name: date
+        description: "Market date"
+        tests:
+          - not_null
+      - name: close
+        description: "Closing price"
+        tests:
+          - not_null

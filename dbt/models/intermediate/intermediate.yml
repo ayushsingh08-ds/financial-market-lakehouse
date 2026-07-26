@@ -1,0 +1,32 @@
+version: 2
+
+models:
+  - name: int_daily_returns
+    description: "Intermediate model containing daily percentage returns"
+    columns:
+      - name: symbol
+        tests:
+          - not_null
+      - name: date
+        tests:
+          - not_null
+
+  - name: int_moving_averages
+    description: "Intermediate model containing 7-day, 20-day, and 50-day moving averages"
+    columns:
+      - name: symbol
+        tests:
+          - not_null
+      - name: date
+        tests:
+          - not_null
+
+  - name: int_rolling_volatility
+    description: "Intermediate model containing rolling 20-day standard deviation of daily returns"
+    columns:
+      - name: symbol
+        tests:
+          - not_null
+      - name: date
+        tests:
+          - not_null
