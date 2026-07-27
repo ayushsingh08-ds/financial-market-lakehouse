@@ -325,6 +325,125 @@ python -c "import duckdb; conn = duckdb.connect('metadata/pipeline.duckdb'); [co
 
 ---
 
+## 🐘 PostgreSQL Export & Serving Layer
+
+The lakehouse includes an automated, production-grade export module (`src/export/publish_to_postgres.py`) to publish compiled Gold data marts from DuckDB into a target PostgreSQL database (e.g. Supabase, Neon, Render, or Local Docker Postgres) for low-latency widget and REST API serving.
+
+### Published Gold Tables
+- **`fct_stock_snapshot`**: Single latest record per ticker symbol containing price, 1d return, SMAs (7d, 20d, 50d), 20-day volatility, crossover signals, and 52-week high/low. Keyed by `(symbol)`.
+- **`agg_monthly_summary`**: Monthly aggregate trading metrics by ticker symbol. Keyed by `(symbol, month_start)`.
+
+### Setup & Usage
+
+1. Configure `POSTGRES_URL` in your `.env` file:
+   ```env
+   POSTGRES_URL=postgresql://user:password@hostname:5432/dbname
+   POSTGRES_SCHEMA=public
+   ```
+
+2. Run the exporter:
+   ```bash
+   # Export all Gold marts (uses DuckDB postgres extension with psycopg2 fallback)
+   python -m src.export.publish_to_postgres
+
+   # Dry-run preview without mutating destination database
+   python -m src.export.publish_to_postgres --dry-run
+
+   # Export specific table to custom schema
+   python -m src.export.publish_to_postgres --table fct_stock_snapshot --schema analytics
+   ```
+
+3. **Idempotency Note**: The exporter uses upsert semantics (`ON CONFLICT (key) DO UPDATE`) via staging tables to guarantee safe, idempotent repeated runs without creating duplicate records. If `POSTGRES_URL` is unconfigured, the script fails gracefully into DuckDB-only mode.
+
+---
+
+## 🚀 FastAPI REST API Serving Layer
+
+A production-grade, lightweight FastAPI REST web service (`src/api/main.py`) exposes high-performance API endpoints for web widgets, mobile apps, and external applications.
+
+### Key API Endpoints
+- **`GET /api/v1/health`**: API uptime check and active database backend reporter (`postgres` / `duckdb`).
+- **`GET /api/v1/snapshot`**: Returns paginated ticker snapshots (supports `limit`, `offset`, and symbol `search`).
+- **`GET /api/v1/snapshot/{symbol}`**: Returns single ticker snapshot (e.g. `/api/v1/snapshot/AAPL`) with 404 error handling for unknown symbols.
+- **`GET /api/v1/signals`**: Returns current technical moving average crossover signals (`GOLDEN_CROSS_BULLISH` / `DEATH_CROSS_BEARISH`).
+
+### Data Backend Strategy
+- **Configurable Backend**: Set `API_DATA_BACKEND=postgres|duckdb|auto` in `.env`.
+- **Hybrid Auto-Fallback**: Prefers PostgreSQL if `POSTGRES_URL` is configured and reachable; falls back to local read-only DuckDB (`metadata/pipeline.duckdb`) automatically if PostgreSQL is offline.
+
+### Local Development Entrypoint
+```bash
+# Run API server locally with hot-reloading
+uvicorn src.api.main:app --host 0.0.0.0 --port 8000 --reload
+```
+- Interactive Swagger UI: 👉 [**http://localhost:8000/docs**](http://localhost:8000/docs)
+- Interactive ReDoc: 👉 [**http://localhost:8000/redoc**](http://localhost:8000/redoc)
+
+### Free Cloud Deployment Alternatives
+3. **Local Docker Compose**: Add container service to `docker-compose.yml` for unified local stack.
+
+---
+
+## 🤖 AI Market Explanation Service
+
+An AI explanation generator (`src/ai/explanation_service.py`) generates concise 1–2 sentence plain-English technical market summaries for stock snapshot cards using OpenRouter Chat Completions API.
+
+### Required Environment Variables
+```env
+LLM_PROVIDER=openrouter
+OPENROUTER_API_KEY=sk-or-v1-...
+MODEL_NAME=openrouter/free
+AI_EXPLANATION_MODE=llm
+OPENROUTER_SITE_URL=https://financiallakehouse.com
+OPENROUTER_APP_NAME=Financial Market Lakehouse
+```
+
+### Strict Rules & No-Fallback Design
+- **Real Data Only**: Summaries are built strictly from `fct_stock_snapshot` metrics (close price, daily return, 20d MA, volatility, technical signals).
+- **Zero Dummy Data**: No synthetic or hardcoded template fallbacks.
+- **Strict Error Handling**: If `OPENROUTER_API_KEY` is missing, database is unavailable, or LLM API fails, the service logs error details and exits with non-zero code `1`.
+
+### Database Caching
+Generated summaries are saved to table `snapshot_explanations` keyed by `(symbol, date)`. Subsequent runs skip LLM API calls for cached dates unless `--force-refresh` is passed.
+
+### CLI Usage
+```bash
+# Generate explanations for all available stock symbols
+python -m src.ai.explanation_service --all-symbols
+
+# Process single symbol
+python -m src.ai.explanation_service --symbol AAPL
+
+# Force regenerate ignoring database cache
+python -m src.ai.explanation_service --all-symbols --force-refresh
+```
+
+---
+
+## 🔄 Automated Free GitHub Actions Daily Workflow
+
+The repository includes a 100% free, automated GitHub Actions workflow (`.github/workflows/daily_pipeline.yml`) that runs daily at **01:00 UTC** (Monday-Friday after market close) to perform all ingestion, validation, transformation, dbt build, PostgreSQL export, and AI summary generation steps.
+
+### Setup Instructions
+
+1. Push your repository to GitHub.
+2. Navigate to **Settings** $\rightarrow$ **Secrets and variables** $\rightarrow$ **Actions** $\rightarrow$ **New repository secret**.
+3. Add the following secrets:
+
+| Secret Name | Description / Value |
+| :--- | :--- |
+| **`POSTGRES_URL`** | `postgresql://postgres.YOUR_REF:YOUR_PASSWORD@aws-0-region.pooler.supabase.com:6543/postgres` |
+| **`OPENROUTER_API_KEY`** | `sk-or-v1-YOUR_OPENROUTER_API_KEY` |
+| **`ALPHA_VANTAGE_API_KEY`** | `YOUR_ALPHA_VANTAGE_API_KEY` |
+
+4. Trigger manually anytime under **Actions** tab $\rightarrow$ **Daily Financial Market Lakehouse Pipeline** $\rightarrow$ **Run workflow**.
+
+
+
+
+
+---
+
 ##  Testing & Validation
 
 Run unit, integration, and data quality test suites:

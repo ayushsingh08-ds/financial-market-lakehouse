@@ -49,8 +49,21 @@ class Settings:
     PROMETHEUS_PORT: int = int(os.getenv("PROMETHEUS_PORT", "9090"))
     GRAFANA_PORT: int = int(os.getenv("GRAFANA_PORT", "3000"))
 
-    # Notifications
+    # Notifications & Alerts
     SLACK_WEBHOOK_URL: str = os.getenv("SLACK_WEBHOOK_URL", "")
+
+    # PostgreSQL Database Export Settings
+    POSTGRES_URL: str = os.getenv("POSTGRES_URL", "")
+    POSTGRES_SCHEMA: str = os.getenv("POSTGRES_SCHEMA", "public")
+
+    # OpenRouter & AI Explanation Service Settings
+    LLM_PROVIDER: str = os.getenv("LLM_PROVIDER", "openrouter")
+    OPENROUTER_API_KEY: str = os.getenv("OPENROUTER_API_KEY", "")
+    MODEL_NAME: str = os.getenv("MODEL_NAME", "deepseek/deepseek-r1-0528:free")
+    AI_EXPLANATION_MODE: str = os.getenv("AI_EXPLANATION_MODE", "llm")
+    OPENROUTER_SITE_URL: str = os.getenv("OPENROUTER_SITE_URL", "")
+    OPENROUTER_APP_NAME: str = os.getenv("OPENROUTER_APP_NAME", "Financial Market Lakehouse")
+
 
 
 # Global singleton instance for settings access

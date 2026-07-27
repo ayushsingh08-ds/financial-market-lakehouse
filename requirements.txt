@@ -9,6 +9,8 @@
 pandas==2.1.4
 duckdb>=0.10.0
 pyarrow==14.0.2
+psycopg2-binary>=2.9.9
+
 
 # --- Market Data APIs ---
 yfinance==0.2.36
@@ -28,6 +30,12 @@ sqlfluff==2.3.5
 
 # --- Monitoring & Metrics ---
 prometheus_client==0.19.0
+
+# --- REST API & Serving Layer ---
+fastapi>=0.109.0
+uvicorn>=0.27.0
+httpx>=0.26.0
+
 
 # --- Testing & Quality Assurance ---
 pytest==7.4.4

@@ -48,3 +48,25 @@ models:
       - name: month_start
         tests:
           - not_null
+
+  - name: fct_stock_snapshot
+    description: "Latest single-row snapshot per ticker symbol for low-latency widget and API consumption"
+    columns:
+      - name: symbol
+        tests:
+          - not_null
+          - unique
+      - name: date
+        tests:
+          - not_null
+      - name: close_price
+        tests:
+          - not_null
+      - name: volume
+        tests:
+          - not_null
+      - name: signal
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['GOLDEN_CROSS_BULLISH', 'DEATH_CROSS_BEARISH', 'NEUTRAL']

@@ -1,0 +1,97 @@
+name: Daily Financial Market Lakehouse Pipeline
+
+on:
+  schedule:
+    # Runs daily at 01:00 UTC (Monday to Friday after market close)
+    - cron: '0 1 * * 1-5'
+  workflow_dispatch:
+    # Allows manual trigger anytime from GitHub Actions UI
+
+concurrency:
+  group: financial-market-daily-pipeline
+  cancel-in-progress: false
+
+jobs:
+  run-pipeline:
+    name: Daily End-to-End Lakehouse Pipeline & Supabase Export
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      # Step 1: Checkout code repository
+      - name: 1. Checkout Repository
+        uses: actions/checkout@v4
+
+      # Step 2: Set up Python 3.12 environment with pip caching
+      - name: 2. Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      # Step 3: Upgrade pip and install pinned repository dependencies
+      - name: 3. Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      # Step 4: Daily incremental market data ingestion via Alpha Vantage
+      - name: 4. Daily Incremental Ingestion (Alpha Vantage)
+        env:
+          ALPHA_VANTAGE_API_KEY: ${{ secrets.ALPHA_VANTAGE_API_KEY }}
+          DEFAULT_SYMBOLS: "AAPL,MSFT,GOOGL,AMZN,NVDA,META,TSLA"
+        run: |
+          python -m src.ingestion.alpha_vantage_incremental
+
+      # Step 5: Data quality circuit breaker gate via Great Expectations
+      - name: 5. Data Quality Validation (Great Expectations)
+        run: |
+          python -m src.validation.ge_runner
+
+      # Step 6: Bronze JSON raw layer to Silver Parquet normalization
+      - name: 6. Transform Bronze to Silver Parquet
+        run: |
+          python -m src.transformations.bronze_to_silver
+
+      # Step 7: Install dbt dependencies and build compiled Gold data marts
+      - name: 7. Build Gold Data Marts (dbt + DuckDB)
+        run: |
+          dbt deps --project-dir ./dbt --profiles-dir ./dbt
+          dbt run --project-dir ./dbt --profiles-dir ./dbt
+
+      # Step 8: Run dbt schema and business logic test suite (Quality Gate)
+      - name: 8. Test Gold Data Marts (dbt Tests)
+        run: |
+          dbt test --project-dir ./dbt --profiles-dir ./dbt
+
+      # Step 9: Export compiled Gold marts from DuckDB to hosted PostgreSQL
+      - name: 9. Publish Gold Marts to Supabase PostgreSQL
+        env:
+          POSTGRES_URL: ${{ secrets.POSTGRES_URL }}
+          POSTGRES_SCHEMA: public
+        run: |
+          python -m src.export.publish_to_postgres
+
+      # Step 10: Generate and cache AI market insights (OpenRouter API with rule-based fallback)
+      - name: 10. Generate AI Market Explanations
+        env:
+          POSTGRES_URL: ${{ secrets.POSTGRES_URL }}
+          POSTGRES_SCHEMA: public
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          LLM_PROVIDER: openrouter
+          MODEL_NAME: openrouter/free
+          AI_EXPLANATION_MODE: auto
+        run: |
+          python -m src.ai.explanation_service --all-symbols
+
+      # Step 11: Upload non-sensitive execution logs and dbt artifacts for debugging
+      - name: 11. Upload Debugging Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipeline-run-artifacts
+          path: |
+            dbt/target/run_results.json
+            dbt/target/manifest.json
+            metadata/
+          retention-days: 7
