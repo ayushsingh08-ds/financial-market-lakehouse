@@ -16,7 +16,7 @@ OUTPUT_DIR = Path("analytics/reports")
 
 def get_connection():
     if not DB_PATH.exists():
-        print(f"❌ Error: DuckDB database file not found at {DB_PATH}.")
+        print(f"Error: DuckDB database file not found at {DB_PATH}.")
         print("Please run 'dbt run --project-dir ./dbt --profiles-dir ./dbt' first.")
         sys.exit(1)
     return duckdb.connect(str(DB_PATH), read_only=True)
@@ -24,7 +24,7 @@ def get_connection():
 
 def report_summary_statistics(conn):
     print("\n" + "=" * 70)
-    print("📈 1. baseline trading statistics by symbol".upper())
+    print("1. BASELINE TRADING STATISTICS BY SYMBOL")
     print("=" * 70)
     query = """
     SELECT
@@ -45,7 +45,7 @@ def report_summary_statistics(conn):
 
 def report_volatility_rankings(conn):
     print("\n" + "=" * 70)
-    print("⚡ 2. 20-DAY ROLLING VOLATILITY RANKING".upper())
+    print("2. 20-DAY ROLLING VOLATILITY RANKING")
     print("=" * 70)
     query = """
     SELECT
@@ -65,7 +65,7 @@ def report_volatility_rankings(conn):
 
 def report_trading_signals(conn):
     print("\n" + "=" * 70)
-    print("🔔 3. MOVING AVERAGE CROSSOVER SIGNALS (GOLDEN & DEATH CROSS)".upper())
+    print("3. MOVING AVERAGE CROSSOVER SIGNALS (GOLDEN & DEATH CROSS)")
     print("=" * 70)
     query = """
     WITH ma_signals AS (
@@ -105,7 +105,7 @@ def report_trading_signals(conn):
 
 def report_correlation_matrix(conn):
     print("\n" + "=" * 70)
-    print("🔗 4. PAIRWISE RETURN CORRELATION MATRIX".upper())
+    print("4. PAIRWISE RETURN CORRELATION MATRIX")
     print("=" * 70)
     query = """
     SELECT
@@ -126,7 +126,7 @@ def report_correlation_matrix(conn):
 
 def report_max_drawdown(conn):
     print("\n" + "=" * 70)
-    print("📉 5. MAXIMUM PEAK-TO-TROUGH DRAWDOWN PER SYMBOL".upper())
+    print("5. MAXIMUM PEAK-TO-TROUGH DRAWDOWN PER SYMBOL")
     print("=" * 70)
     query = """
     WITH peak_prices AS (
@@ -159,13 +159,13 @@ def report_max_drawdown(conn):
 def export_reports_to_csv(reports_dict):
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     print("\n" + "=" * 70)
-    print(f"📁 EXPORTING REPORTS TO {OUTPUT_DIR}/")
+    print(f"EXPORTING REPORTS TO CSV DIR: {OUTPUT_DIR}/")
     print("=" * 70)
     for name, df in reports_dict.items():
         if df is not None and not df.empty:
             out_file = OUTPUT_DIR / f"{name}.csv"
             df.to_csv(out_file, index=False)
-            print(f"  ✓ Exported '{name}.csv' ({len(df)} rows)")
+            print(f"  * Exported '{name}.csv' ({len(df)} rows)")
 
 
 def main():
@@ -184,7 +184,7 @@ def main():
 
     export_reports_to_csv(reports)
     conn.close()
-    print("\n✨ Gold stage data analysis complete!")
+    print("\nGold stage data analysis complete!")
 
 
 if __name__ == "__main__":
