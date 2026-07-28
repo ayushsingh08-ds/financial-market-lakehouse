@@ -248,7 +248,11 @@ def run_incremental(
     max_date_processed: Optional[datetime] = last_processed
 
     try:
-        for symbol in target_symbols:
+        for idx, symbol in enumerate(target_symbols):
+            if idx > 0:
+                logger.info("Pacing API requests (sleeping 12s for Alpha Vantage free tier rate limit)...")
+                time.sleep(12)
+
             raw_payload = fetch_alpha_vantage_daily(
                 symbol=symbol,
                 api_key=key,
@@ -270,6 +274,7 @@ def run_incremental(
                 symbol_metrics[symbol] = 0
 
             logger.info(f"Ingested {symbol_metrics[symbol]} incremental records for '{symbol}'.")
+
 
         duration = round(time.time() - start_time, 2)
         watermark = max_date_processed or datetime.now()

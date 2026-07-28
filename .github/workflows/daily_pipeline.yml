@@ -15,7 +15,7 @@ jobs:
   run-pipeline:
     name: Daily End-to-End Lakehouse Pipeline & Supabase Export
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
 
     steps:
       # Step 1: Checkout code repository
@@ -31,12 +31,14 @@ jobs:
 
       # Step 3: Upgrade pip and install pinned repository dependencies
       - name: 3. Install Dependencies
+        timeout-minutes: 5
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
       # Step 4: Daily incremental market data ingestion via Alpha Vantage
       - name: 4. Daily Incremental Ingestion (Alpha Vantage)
+        timeout-minutes: 5
         env:
           ALPHA_VANTAGE_API_KEY: ${{ secrets.ALPHA_VANTAGE_API_KEY }}
           DEFAULT_SYMBOLS: "AAPL,MSFT,GOOGL,AMZN,NVDA,META,TSLA"
@@ -45,27 +47,32 @@ jobs:
 
       # Step 5: Data quality circuit breaker gate via Great Expectations
       - name: 5. Data Quality Validation (Great Expectations)
+        timeout-minutes: 3
         run: |
           python -m src.validation.ge_runner
 
       # Step 6: Bronze JSON raw layer to Silver Parquet normalization
       - name: 6. Transform Bronze to Silver Parquet
+        timeout-minutes: 3
         run: |
           python -m src.transformations.bronze_to_silver
 
       # Step 7: Install dbt dependencies and build compiled Gold data marts
       - name: 7. Build Gold Data Marts (dbt + DuckDB)
+        timeout-minutes: 5
         run: |
           dbt deps --project-dir ./dbt --profiles-dir ./dbt
           dbt run --project-dir ./dbt --profiles-dir ./dbt
 
       # Step 8: Run dbt schema and business logic test suite (Quality Gate)
       - name: 8. Test Gold Data Marts (dbt Tests)
+        timeout-minutes: 3
         run: |
           dbt test --project-dir ./dbt --profiles-dir ./dbt
 
       # Step 9: Export compiled Gold marts from DuckDB to hosted PostgreSQL
       - name: 9. Publish Gold Marts to Supabase PostgreSQL
+        timeout-minutes: 3
         env:
           POSTGRES_URL: ${{ secrets.POSTGRES_URL }}
           POSTGRES_SCHEMA: public
@@ -74,6 +81,7 @@ jobs:
 
       # Step 10: Generate and cache AI market insights (OpenRouter API with rule-based fallback)
       - name: 10. Generate AI Market Explanations
+        timeout-minutes: 5
         env:
           POSTGRES_URL: ${{ secrets.POSTGRES_URL }}
           POSTGRES_SCHEMA: public
@@ -87,6 +95,7 @@ jobs:
       # Step 11: Upload non-sensitive execution logs and dbt artifacts for debugging
       - name: 11. Upload Debugging Artifacts
         if: always()
+        timeout-minutes: 3
         uses: actions/upload-artifact@v4
         with:
           name: pipeline-run-artifacts
