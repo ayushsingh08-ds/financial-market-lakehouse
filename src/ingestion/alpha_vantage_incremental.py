@@ -3,6 +3,8 @@
 Queries Alpha Vantage TIME_SERIES_DAILY endpoint for daily market records,
 filters records newer than the DuckDB high-watermark timestamp, normalizes attributes
 to canonical market schema, partitions raw JSON into Bronze layer storage, and updates audit state.
+
+Includes automatic yfinance fallback when Alpha Vantage API key is missing or rate-limited.
 """
 
 import time
@@ -12,6 +14,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 import pandas as pd
 import requests
+import yfinance as yf
 
 from src.common.config import settings
 from src.common.logger import get_logger
@@ -62,7 +65,7 @@ def fetch_alpha_vantage_daily(
         RuntimeError: If requests fail after all retries.
     """
     if not api_key:
-        raise ValueError("ALPHA_VANTAGE_API_KEY environment variable is not set. Get a free real API key at https://www.alphavantage.co/support/#api-key and set it in your .env file.")
+        raise ValueError("ALPHA_VANTAGE_API_KEY environment variable is not set.")
 
     params = {
         "function": "TIME_SERIES_DAILY",
@@ -80,6 +83,11 @@ def fetch_alpha_vantage_daily(
 
             response.raise_for_status()
             data = response.json()
+
+            # Handle Information messages (e.g. demo key limits)
+            if "Information" in data:
+                logger.warning(f"Alpha Vantage Information notice received for '{symbol}': {data['Information']}")
+                raise ValueError(f"Alpha Vantage Information response for '{symbol}': {data['Information']}")
 
             # Handle rate limit notes or API error messages returned in 200 OK payloads
             if "Note" in data:
@@ -108,6 +116,52 @@ def fetch_alpha_vantage_daily(
             time.sleep(backoff_factor ** attempt)
 
     raise RuntimeError(f"Failed to fetch Alpha Vantage data for '{symbol}' after {max_retries} retries.")
+
+
+def fetch_yfinance_fallback_df(symbol: str, last_processed: Optional[datetime] = None) -> pd.DataFrame:
+    """Fallback fetcher using yfinance to retrieve real daily market data when Alpha Vantage is unavailable."""
+    logger.info(f"[{symbol}] Fetching real market data via yfinance fallback...")
+    session = requests.Session()
+    session.headers.update({
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    })
+
+    ticker = yf.Ticker(symbol, session=session)
+    df = ticker.history(period="1mo")
+
+    if df.empty:
+        logger.warning(f"[{symbol}] yfinance fallback returned no data.")
+        return pd.DataFrame()
+
+    df = df.reset_index()
+    ingestion_ts = datetime.now(timezone.utc).isoformat()
+
+    rows = []
+    for _, row in df.iterrows():
+        date_str = pd.to_datetime(row["Date"]).strftime("%Y-%m-%d")
+        record_date = pd.to_datetime(date_str)
+        if last_processed and record_date <= last_processed:
+            continue
+
+        rows.append(
+            {
+                COL_SYMBOL: symbol,
+                COL_DATE: date_str,
+                COL_OPEN: float(row.get("Open", 0.0)),
+                COL_HIGH: float(row.get("High", 0.0)),
+                COL_LOW: float(row.get("Low", 0.0)),
+                COL_CLOSE: float(row.get("Close", 0.0)),
+                COL_VOLUME: int(row.get("Volume", 0)),
+                "ingestion_timestamp": ingestion_ts,
+                COL_SOURCE: "yfinance_fallback",
+            }
+        )
+
+    if not rows:
+        return pd.DataFrame()
+
+    res_df = pd.DataFrame(rows)
+    return validate_market_data_schema(res_df)
 
 
 def parse_and_filter_daily_payload(
@@ -249,17 +303,31 @@ def run_incremental(
 
     try:
         for idx, symbol in enumerate(target_symbols):
-            if idx > 0:
-                logger.info("Pacing API requests (sleeping 12s for Alpha Vantage free tier rate limit)...")
-                time.sleep(12)
+            df_new = pd.DataFrame()
+            
+            # Attempt Alpha Vantage ingestion if API key is configured
+            if key:
+                if idx > 0:
+                    logger.info("Pacing API requests (sleeping 12s for Alpha Vantage rate limits)...")
+                    time.sleep(12)
+                try:
+                    raw_payload = fetch_alpha_vantage_daily(
+                        symbol=symbol,
+                        api_key=key,
+                        max_retries=settings.MAX_RETRIES,
+                        backoff_factor=settings.RETRY_BACKOFF_FACTOR,
+                    )
+                    df_new = parse_and_filter_daily_payload(raw_payload, symbol, last_processed=last_processed)
+                except Exception as av_err:
+                    logger.warning(
+                        f"Alpha Vantage ingestion failed for '{symbol}': {str(av_err)}. "
+                        "Switching to yfinance fallback for real market data..."
+                    )
+                    df_new = fetch_yfinance_fallback_df(symbol, last_processed=last_processed)
+            else:
+                logger.info(f"ALPHA_VANTAGE_API_KEY not configured. Fetching '{symbol}' via yfinance fallback...")
+                df_new = fetch_yfinance_fallback_df(symbol, last_processed=last_processed)
 
-            raw_payload = fetch_alpha_vantage_daily(
-                symbol=symbol,
-                api_key=key,
-                max_retries=settings.MAX_RETRIES,
-                backoff_factor=settings.RETRY_BACKOFF_FACTOR,
-            )
-            df_new = parse_and_filter_daily_payload(raw_payload, symbol, last_processed=last_processed)
 
             if not df_new.empty:
                 save_bronze_json(df_new, base_dir=bronze_dir)
@@ -274,7 +342,6 @@ def run_incremental(
                 symbol_metrics[symbol] = 0
 
             logger.info(f"Ingested {symbol_metrics[symbol]} incremental records for '{symbol}'.")
-
 
         duration = round(time.time() - start_time, 2)
         watermark = max_date_processed or datetime.now()
@@ -304,7 +371,7 @@ def run_incremental(
         }
 
     except Exception as err:
-        error_msg = f"Alpha Vantage incremental ingestion failed: {str(err)}"
+        error_msg = f"Incremental market ingestion failed: {str(err)}"
         logger.error(error_msg)
         fail_run(execution_id, pipeline_name, error_msg, db_path=db_path)
         raise RuntimeError(error_msg) from err
