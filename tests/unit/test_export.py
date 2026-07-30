@@ -1,13 +1,25 @@
 """Unit test suite for PostgreSQL exporter module."""
 
 import pytest
+import duckdb
 from pathlib import Path
 from src.export.publish_to_postgres import publish_gold_marts, SUPPORTED_TABLES
 
 
-def test_publish_gold_marts_dry_run():
+@pytest.fixture
+def temp_duckdb(tmp_path):
+    """Fixture providing a temporary DuckDB database populated with Gold test tables."""
+    db_file = tmp_path / "pipeline.duckdb"
+    conn = duckdb.connect(str(db_file))
+    conn.execute("CREATE TABLE fct_stock_snapshot (symbol VARCHAR, date DATE);")
+    conn.execute("CREATE TABLE agg_monthly_summary (symbol VARCHAR, month DATE);")
+    conn.close()
+    return db_file
+
+
+def test_publish_gold_marts_dry_run(temp_duckdb):
     """Verify publish_gold_marts dry-run mode returns preview summary metrics."""
-    res = publish_gold_marts(target_table="all", dry_run=True)
+    res = publish_gold_marts(target_table="all", dry_run=True, db_path=temp_duckdb)
     assert res.get("status") == "SUCCESS_DRY_RUN"
     assert "tables" in res
     for tbl in SUPPORTED_TABLES:

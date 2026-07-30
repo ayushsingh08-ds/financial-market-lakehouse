@@ -386,12 +386,6 @@ def publish_gold_marts(
     target_schema = schema_name or os.getenv("POSTGRES_SCHEMA") or settings.POSTGRES_SCHEMA or "public"
     duck_db_file = get_db_path(db_path)
 
-    if not duck_db_file.exists():
-        raise FileNotFoundError(
-            f"DuckDB database file not found at {duck_db_file}. "
-            "Please run 'dbt run --project-dir ./dbt --profiles-dir ./dbt' first."
-        )
-
     if target_table == "all":
         tables_to_export = SUPPORTED_TABLES
     elif target_table in SUPPORTED_TABLES:
@@ -399,6 +393,12 @@ def publish_gold_marts(
     else:
         raise ValueError(
             f"Unsupported table '{target_table}'. Supported options: {SUPPORTED_TABLES} or 'all'."
+        )
+
+    if not duck_db_file.exists():
+        raise FileNotFoundError(
+            f"DuckDB database file not found at {duck_db_file}. "
+            "Please run 'dbt run --project-dir ./dbt --profiles-dir ./dbt' first."
         )
 
     if dry_run:
