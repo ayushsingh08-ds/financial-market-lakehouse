@@ -84,18 +84,25 @@ def fetch_alpha_vantage_daily(
             response.raise_for_status()
             data = response.json()
 
-            # Handle Information messages (e.g. demo key limits)
+            # Handle Information messages or rate limit notes
             if "Information" in data:
-                logger.warning(f"Alpha Vantage Information notice received for '{symbol}': {data['Information']}")
-                raise ValueError(f"Alpha Vantage Information response for '{symbol}': {data['Information']}")
+                info_msg = data["Information"]
+                logger.warning(f"Alpha Vantage Information notice received for '{symbol}': {info_msg}")
+                if attempt < max_retries:
+                    logger.info("Sleeping 15s before retrying Alpha Vantage request...")
+                    time.sleep(15)
+                    continue
+                raise ValueError(f"Alpha Vantage Information response for '{symbol}': {info_msg}")
 
-            # Handle rate limit notes or API error messages returned in 200 OK payloads
             if "Note" in data:
-                logger.warning(f"Alpha Vantage rate limit note received for '{symbol}': {data['Note']}")
-                if attempt == max_retries:
-                    raise RuntimeError(f"Rate limit exceeded for '{symbol}': {data['Note']}")
-                time.sleep(backoff_factor ** attempt)
-                continue
+                note_msg = data["Note"]
+                logger.warning(f"Alpha Vantage rate limit note received for '{symbol}': {note_msg}")
+                if attempt < max_retries:
+                    logger.info("Sleeping 15s before retrying Alpha Vantage request...")
+                    time.sleep(15)
+                    continue
+                raise RuntimeError(f"Rate limit exceeded for '{symbol}': {note_msg}")
+
 
             if "Error Message" in data:
                 raise ValueError(f"Alpha Vantage API error for '{symbol}': {data['Error Message']}")
@@ -308,8 +315,8 @@ def run_incremental(
             # Attempt Alpha Vantage ingestion if API key is configured
             if key:
                 if idx > 0:
-                    logger.info("Pacing API requests (sleeping 12s for Alpha Vantage rate limits)...")
-                    time.sleep(12)
+                    logger.info("Pacing API requests (sleeping 15s for Alpha Vantage rate limits)...")
+                    time.sleep(15)
                 try:
                     raw_payload = fetch_alpha_vantage_daily(
                         symbol=symbol,
