@@ -30,6 +30,7 @@ x-airflow-common: &airflow-common
     AIRFLOW_ADMIN_EMAIL: ${AIRFLOW_ADMIN_EMAIL:-admin@example.com}
     PYTHONPATH: /opt/airflow
     # MinIO / S3 configurations for storage module
+    USE_MINIO: ${USE_MINIO:-true}
     MINIO_ENDPOINT: ${MINIO_ENDPOINT:-http://minio:9000}
     MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
     MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}

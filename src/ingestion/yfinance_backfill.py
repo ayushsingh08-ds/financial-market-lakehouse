@@ -31,7 +31,7 @@ from src.ingestion.metadata import complete_run, fail_run, start_run
 
 logger = get_logger(__name__)
 
-BACKFILL_SYMBOLS: List[str] = ["AAPL", "MSFT", "GOOG", "AMZN", "META", "NVDA", "TSLA"]
+BACKFILL_SYMBOLS: List[str] = list(settings.DEFAULT_SYMBOLS)
 
 
 def fetch_symbol_data_with_retry(
@@ -58,7 +58,10 @@ def fetch_symbol_data_with_retry(
     import requests
     session = requests.Session()
     session.headers.update({
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        )
     })
 
     for attempt in range(1, max_retries + 1):
@@ -115,21 +118,33 @@ def normalize_yfinance_df(df: pd.DataFrame, symbol: str) -> pd.DataFrame:
     return validate_market_data_schema(normalized)
 
 
-def save_bronze_json(df: pd.DataFrame, base_dir: Optional[Path] = None) -> int:
-    """Partition and save canonical market records as raw JSON under Bronze layer.
+def save_bronze_json(
+    df: pd.DataFrame,
+    base_dir: Optional[Path] = None,
+    batch_id: Optional[str] = None,
+) -> int:
+    """Partition and save canonical market records as immutable JSON batch files in Bronze layer.
+
+    Each invocation writes a unique batch file per date partition instead of mutating
+    existing raw JSON files, preserving full raw replayability and preventing overwrite loss.
 
     Args:
         df: Canonical market DataFrame.
         base_dir: Target Bronze storage directory (defaults to settings.BRONZE_DIR).
+        batch_id: Optional unique batch identifier (generated if omitted).
 
     Returns:
         int: Number of JSON partition files written.
     """
+    if df.empty:
+        return 0
+
     target_base = base_dir or settings.BRONZE_DIR
+    batch_token = batch_id or uuid.uuid4().hex[:8]
     records = df.to_dict(orient="records")
     saved_files = 0
 
-    # Group records by date to write partitioned JSON files
+    # Group records by date to write partitioned immutable JSON files
     date_groups: Dict[str, List[Dict[str, Any]]] = {}
     for record in records:
         date_str = str(record[COL_DATE])[:10]
@@ -137,20 +152,8 @@ def save_bronze_json(df: pd.DataFrame, base_dir: Optional[Path] = None) -> int:
 
     for date_str, group_records in date_groups.items():
         partition_dir = build_partition_path(target_base, date_str)
-        file_path = partition_dir / f"yfinance_raw_{date_str}.json"
-
-        # Merge if existing partition file present to prevent overwriting other symbols
-        existing_records = []
-        if file_path.exists():
-            try:
-                import json
-                with open(file_path, "r", encoding="utf-8") as f:
-                    existing_records = json.load(f)
-            except Exception:
-                existing_records = []
-
-        combined_records = existing_records + group_records
-        write_json(combined_records, file_path)
+        file_path = partition_dir / f"yfinance_raw_{date_str}_{batch_token}.json"
+        write_json(group_records, file_path)
         saved_files += 1
 
     return saved_files
@@ -166,7 +169,7 @@ def run_backfill(
     """Execute yfinance backfill ingestion pipeline.
 
     Args:
-        symbols: List of ticker symbols to backfill (defaults to BACKFILL_SYMBOLS).
+        symbols: List of ticker symbols to backfill (defaults to settings.DEFAULT_SYMBOLS).
         period: Historical period string (default '5y').
         run_id: Unique pipeline execution ID.
         bronze_dir: Optional target Bronze directory.
@@ -175,7 +178,7 @@ def run_backfill(
     Returns:
         Dict[str, Any]: Pipeline execution summary metrics.
     """
-    target_symbols = symbols or BACKFILL_SYMBOLS
+    target_symbols = symbols or list(settings.DEFAULT_SYMBOLS)
     pipeline_name = "yfinance_backfill"
     execution_id = run_id or f"backfill_{uuid.uuid4().hex[:8]}"
     start_time = time.time()
@@ -199,7 +202,11 @@ def run_backfill(
                 backoff_factor=settings.RETRY_BACKOFF_FACTOR,
             )
             canonical_df = normalize_yfinance_df(raw_df, symbol)
-            save_bronze_json(canonical_df, base_dir=bronze_dir)
+            save_bronze_json(
+                canonical_df,
+                base_dir=bronze_dir,
+                batch_id=f"{execution_id}_{symbol.lower()}",
+            )
 
             rows_count = len(canonical_df)
             total_rows += rows_count
@@ -213,12 +220,11 @@ def run_backfill(
             logger.info(f"Processed symbol '{symbol}': {rows_count} rows ingested.")
 
         duration = round(time.time() - start_time, 2)
-        watermark = max_date_processed or datetime.now()
 
         complete_run(
             run_id=execution_id,
             pipeline_name=pipeline_name,
-            last_processed_timestamp=watermark,
+            last_processed_timestamp=max_date_processed,
             rows_ingested=total_rows,
             status="SUCCESS",
             notes=f"Ingested {total_rows} records across {len(target_symbols)} symbols in {duration}s",

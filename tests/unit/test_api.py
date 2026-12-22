@@ -50,7 +50,10 @@ def mock_postgres_db():
     mock_cur.fetchall.side_effect = mock_fetchall
     mock_conn.cursor.return_value.__enter__.return_value = mock_cur
 
-    with patch("src.api.services.query_service.get_postgres_connection", return_value=mock_conn):
+    with (
+        patch("src.api.services.query_service.get_postgres_connection", return_value=mock_conn),
+        patch("src.api.routes.health.get_postgres_connection", return_value=mock_conn),
+    ):
         yield mock_conn
 
 

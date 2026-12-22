@@ -27,6 +27,9 @@ great_expectations==0.18.8
 dbt-core==1.7.4
 dbt-duckdb==1.7.1
 sqlfluff==2.3.5
+sqlfluff-templater-dbt==2.3.5
+click<8.2.0
+protobuf<5.0.0
 
 # --- Monitoring & Metrics ---
 prometheus_client==0.19.0

@@ -26,7 +26,8 @@ SELECT
     m.ma_20d,
     m.ma_50d,
     v.volatility_20d
-FROM ma m
-LEFT JOIN volatility v
-    ON m.symbol = v.symbol
-   AND m.date = v.date
+FROM ma AS m
+LEFT JOIN volatility AS v
+    ON
+        m.symbol = v.symbol
+        AND m.date = v.date

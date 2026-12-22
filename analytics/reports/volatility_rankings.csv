@@ -1,8 +1,0 @@
-symbol,volatility_rank,avg_volatility_20d,max_volatility_20d
-MSFT,1,0.0564,0.3693
-GOOG,2,0.0238,0.1754
-AAPL,3,0.0187,0.2094
-META,4,0.0085,0.0127
-AMZN,5,0.0082,0.0139
-TSLA,6,0.0077,0.0143
-NVDA,7,0.0075,0.0128

@@ -6,12 +6,12 @@ S3/MinIO bucket synchronization.
 """
 
 import json
-import os
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Dict, Union
-import pandas as pd
 import boto3
+from botocore.config import Config
+import pandas as pd
 
 from src.common.config import settings
 from src.common.logger import get_logger
@@ -59,14 +59,37 @@ def build_partition_path(base_dir: Path, date_val: Union[datetime, date, str]) -
     return ensure_directory(partition_path)
 
 
-def upload_to_minio(local_path: Path) -> None:
-    """Upload a local storage file to the MinIO S3 object storage bucket.
+_s3_client = None
+
+
+def _get_s3_client():
+    """Return a lazily initialized S3/MinIO client with short failover timeouts."""
+    global _s3_client
+    if _s3_client is None:
+        _s3_client = boto3.client(
+            "s3",
+            endpoint_url=settings.MINIO_ENDPOINT,
+            aws_access_key_id=settings.MINIO_ROOT_USER,
+            aws_secret_access_key=settings.MINIO_ROOT_PASSWORD,
+            config=Config(connect_timeout=2, read_timeout=5, retries={"max_attempts": 1}),
+        )
+    return _s3_client
+
+
+def upload_to_minio(local_path: Path) -> bool:
+    """Upload a local storage file to the MinIO S3 object storage bucket when USE_MINIO is enabled.
 
     Args:
         local_path: Path object pointing to local storage file.
+
+    Returns:
+        bool: True if uploaded successfully, False if disabled or failed.
     """
+    if not settings.USE_MINIO:
+        return False
+
     try:
-        root_dir = Path("storage").resolve()
+        root_dir = settings.STORAGE_DIR.resolve()
         abs_local = local_path.resolve()
 
         if root_dir in abs_local.parents or abs_local == root_dir:
@@ -74,16 +97,14 @@ def upload_to_minio(local_path: Path) -> None:
         else:
             s3_key = local_path.name
 
-        s3_client = boto3.client(
-            "s3",
-            endpoint_url=settings.MINIO_ENDPOINT,
-            aws_access_key_id=settings.MINIO_ROOT_USER,
-            aws_secret_access_key=settings.MINIO_ROOT_PASSWORD,
+        _get_s3_client().upload_file(str(local_path), settings.MINIO_BUCKET_NAME, s3_key)
+        logger.info(
+            f"MinIO: Uploaded '{local_path.name}' to bucket '{settings.MINIO_BUCKET_NAME}/{s3_key}'."
         )
-        s3_client.upload_file(str(local_path), settings.MINIO_BUCKET_NAME, s3_key)
-        logger.info(f"MinIO: Uploaded '{local_path.name}' to bucket '{settings.MINIO_BUCKET_NAME}/{s3_key}'.")
+        return True
     except Exception as err:
-        logger.debug(f"MinIO upload skipped or unconfigured: {str(err)}")
+        logger.warning(f"MinIO upload failed for '{local_path}': {err}")
+        return False
 
 
 def write_json(data: Union[Dict[str, Any], list], file_path: Path) -> Path:

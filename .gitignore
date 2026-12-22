@@ -37,6 +37,7 @@ dbt/target/
 dbt/dbt_packages/
 dbt/logs/
 dbt/dbt_modules/
+dbt/.user.yml
 
 # --- Local Databases & DuckDB ---
 *.duckdb
@@ -53,6 +54,11 @@ storage/silver/*
 !storage/silver/.gitkeep
 storage/gold/*
 !storage/gold/.gitkeep
+storage/quarantine/*
+!storage/quarantine/.gitkeep
+
+# --- Personal Study Notes (keep out of repo) ---
+financial_market_lakehouse_notes/
 
 # --- IDEs & OS Junk ---
 .vscode/

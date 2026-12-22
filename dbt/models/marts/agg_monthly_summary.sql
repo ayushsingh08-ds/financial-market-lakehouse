@@ -2,18 +2,19 @@
 WITH daily_data AS (
     SELECT
         p.symbol,
-        DATE_TRUNC('month', p.date) AS month_start,
         p.date,
         p.open,
         p.high,
         p.low,
         p.close,
         p.volume,
-        r.daily_return
-    FROM {{ ref('fct_daily_prices') }} p
-    LEFT JOIN {{ ref('int_daily_returns') }} r
-        ON p.symbol = r.symbol
-       AND p.date = r.date
+        r.daily_return,
+        DATE_TRUNC('month', p.date) AS month_start
+    FROM {{ ref('fct_daily_prices') }} AS p
+    LEFT JOIN {{ ref('int_daily_returns') }} AS r
+        ON
+            p.symbol = r.symbol
+            AND p.date = r.date
 )
 
 SELECT
