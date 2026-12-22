@@ -2,18 +2,17 @@
 
 from fastapi import APIRouter
 from src.api.schemas import HealthResponse
-from src.api.services.query_service import get_postgres_connection
+from src.api.services.query_service import check_active_backend
 
 router = APIRouter(prefix="/api/v1", tags=["Health"])
 
 
 @router.get("/health", response_model=HealthResponse)
 def health_check():
-    """Check REST API uptime and verify live PostgreSQL database connection."""
-    conn = get_postgres_connection()
-    conn.close()
+    """Check REST API uptime and verify live active database backend (postgres or duckdb)."""
+    backend = check_active_backend()
     return HealthResponse(
         status="healthy",
-        backend="postgres",
+        backend=backend,
         version="1.0.0",
     )

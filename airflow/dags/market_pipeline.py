@@ -13,12 +13,10 @@ Features:
 """
 
 from datetime import datetime, timedelta
-import os
 import subprocess
 from typing import Any, Dict
 
 from airflow import DAG
-from airflow.operators.bash import BashOperator
 from airflow.operators.python import BranchPythonOperator, PythonOperator
 from airflow.utils.trigger_rule import TriggerRule
 
@@ -117,16 +115,18 @@ def decide_first_run(**context) -> str:
         return "alpha_vantage_incremental"
 
 
-def execute_yfinance_backfill(**context) -> None:
+def execute_yfinance_backfill(**context) -> int:
     """Task wrapper executing yfinance 5-year historical backfill."""
     run_id = str(context.get("run_id", "manual_backfill"))
-    run_backfill(run_id=run_id)
+    summary = run_backfill(run_id=run_id)
+    return int(summary.get("total_rows", 0))
 
 
-def execute_alpha_vantage_incremental(**context) -> None:
+def execute_alpha_vantage_incremental(**context) -> int:
     """Task wrapper executing daily incremental Alpha Vantage ingestion."""
     run_id = str(context.get("run_id", "manual_incremental"))
-    run_incremental(run_id=run_id)
+    summary = run_incremental(run_id=run_id)
+    return int(summary.get("total_rows", 0))
 
 
 def execute_ge_validation(**context) -> None:
@@ -137,16 +137,16 @@ def execute_ge_validation(**context) -> None:
 def execute_bronze_to_silver(**context) -> None:
     """Task wrapper executing Bronze-to-Silver transformation pipeline."""
     run_id = str(context.get("run_id", "manual_transform"))
-    run_bronze_to_silver_pipeline(batch_id=run_id)
+    run_bronze_to_silver_pipeline(batch_id=run_id, skip_validation=False)
 
 
 def execute_dbt_command(command: str) -> None:
-    """Execute dbt command inside dbt project directory safely."""
-    dbt_dir = settings.BASE_DIR / "dbt"
-    cmd = f"dbt {command} --project-dir {dbt_dir} --profiles-dir {dbt_dir}"
-    logger.info(f"Running dbt command: {cmd}")
+    """Execute dbt command inside dbt project directory safely without shell interpolation."""
+    dbt_dir = str(settings.BASE_DIR / "dbt")
+    cmd = ["dbt", command, "--project-dir", dbt_dir, "--profiles-dir", dbt_dir]
+    logger.info(f"Running dbt command: {' '.join(cmd)}")
 
-    result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+    result = subprocess.run(cmd, shell=False, capture_output=True, text=True)
     if result.returncode != 0:
         logger.error(f"dbt {command} failed: {result.stderr}")
         raise RuntimeError(f"dbt {command} failed:\n{result.stderr}")
@@ -183,19 +183,29 @@ def execute_update_metadata_success(**context) -> None:
     run_id = str(context.get("run_id", "manual_run"))
     execution_date = context.get("logical_date") or datetime.now()
 
+    ti = context.get("ti")
+    rows_ingested = 0
+    if ti is not None:
+        for upstream_task in ("yfinance_backfill", "alpha_vantage_incremental"):
+            val = ti.xcom_pull(task_ids=upstream_task)
+            if isinstance(val, (int, float)):
+                rows_ingested += int(val)
+
     complete_run(
         run_id=run_id,
         pipeline_name=pipeline_name,
         last_processed_timestamp=execution_date,
-        rows_ingested=0,
+        rows_ingested=rows_ingested,
         status="SUCCESS",
-        notes="Full end-to-end pipeline run completed successfully.",
+        notes=f"Full end-to-end pipeline run completed successfully ({rows_ingested} rows ingested).",
     )
 
-    # Record Prometheus pipeline duration metric
-    start_ts = context.get("data_interval_start")
-    if start_ts:
-        duration_sec = (datetime.now() - start_ts.replace(tzinfo=None)).total_seconds()
+    # Record Prometheus pipeline duration from actual DAG run start time (not data_interval_start)
+    dag_run = context.get("dag_run")
+    run_start = getattr(dag_run, "start_date", None) if dag_run is not None else None
+    if run_start is not None:
+        now_naive = datetime.utcnow()
+        duration_sec = max(0.0, (now_naive - run_start.replace(tzinfo=None)).total_seconds())
         record_pipeline_duration(pipeline_name, duration_sec, status="success")
 
 

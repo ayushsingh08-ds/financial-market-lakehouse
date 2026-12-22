@@ -9,12 +9,14 @@ Supports primary DuckDB 'postgres' extension ATTACH and a robust psycopg2 fallba
 
 import argparse
 import os
+import re
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import duckdb
+import pandas as pd
 import psycopg2
 from psycopg2.extras import execute_values
 
@@ -24,6 +26,25 @@ from src.common.logger import get_logger
 logger = get_logger(__name__)
 
 SUPPORTED_TABLES = ["fct_stock_snapshot", "agg_monthly_summary"]
+_SCHEMA_NAME_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
+
+
+def validate_schema_name(schema_name: str) -> str:
+    """Validate PostgreSQL schema identifier to prevent SQL injection."""
+    if not schema_name or not _SCHEMA_NAME_RE.match(schema_name):
+        raise ValueError(
+            f"Invalid PostgreSQL schema name '{schema_name}'. "
+            "Must start with a letter/underscore and contain only alphanumeric/underscore characters."
+        )
+    return schema_name
+
+
+def dataframe_to_sql_records(df: pd.DataFrame) -> List[Tuple[Any, ...]]:
+    """Convert DataFrame rows to SQL tuples, turning NaN/NaT/pd.NA into Python None (SQL NULL)."""
+    records: List[Tuple[Any, ...]] = []
+    for row in df.itertuples(index=False, name=None):
+        records.append(tuple(None if pd.isna(val) else val for val in row))
+    return records
 
 
 def load_env_file():
@@ -106,6 +127,8 @@ def export_via_duckdb_postgres_extension(
     Returns:
         Dict[str, Any]: Export summary statistics.
     """
+    safe_schema = validate_schema_name(target_schema)
+    escaped_url = postgres_url.replace("'", "''")
     conn = duckdb.connect(str(db_path), read_only=True)
     summary: Dict[str, Any] = {"status": "SUCCESS", "tables": {}}
 
@@ -114,9 +137,9 @@ def export_via_duckdb_postgres_extension(
         conn.execute("INSTALL postgres;")
         conn.execute("LOAD postgres;")
 
-        logger.info(f"Attaching to target PostgreSQL database (schema='{target_schema}')...")
-        conn.execute(f"ATTACH '{postgres_url}' AS pg (TYPE POSTGRES);")
-        conn.execute(f"CREATE SCHEMA IF NOT EXISTS pg.{target_schema};")
+        logger.info(f"Attaching to target PostgreSQL database (schema='{safe_schema}')...")
+        conn.execute(f"ATTACH '{escaped_url}' AS pg (TYPE POSTGRES);")
+        conn.execute(f"CREATE SCHEMA IF NOT EXISTS pg.{safe_schema};")
 
         for table in target_tables:
             t_start = time.time()
@@ -242,26 +265,29 @@ def export_via_psycopg2_fallback(
         Dict[str, Any]: Export summary statistics.
     """
     logger.info("Falling back to psycopg2 PostgreSQL export strategy...")
+    safe_schema = validate_schema_name(target_schema)
     duck_conn = duckdb.connect(str(db_path), read_only=True)
     pg_conn = psycopg2.connect(postgres_url)
     summary: Dict[str, Any] = {"status": "SUCCESS", "tables": {}}
 
     try:
         with pg_conn.cursor() as cur:
-            cur.execute(f"CREATE SCHEMA IF NOT EXISTS {target_schema};")
+            cur.execute(f"CREATE SCHEMA IF NOT EXISTS {safe_schema};")
             pg_conn.commit()
 
             for table in target_tables:
                 t_start = time.time()
                 df = duck_conn.execute(f"SELECT * FROM main.{table}").df()
                 source_count = len(df)
+                rows_inserted = 0
+                rows_updated = 0
 
                 logger.info(f"[{table}] Read {source_count} source rows from DuckDB.")
 
                 if table == "fct_stock_snapshot":
                     cur.execute(
                         f"""
-                        CREATE TABLE IF NOT EXISTS {target_schema}.fct_stock_snapshot (
+                        CREATE TABLE IF NOT EXISTS {safe_schema}.fct_stock_snapshot (
                             symbol VARCHAR PRIMARY KEY,
                             date DATE,
                             close_price DOUBLE PRECISION,
@@ -281,7 +307,7 @@ def export_via_psycopg2_fallback(
                         """
                     )
                     upsert_query = f"""
-                        INSERT INTO {target_schema}.fct_stock_snapshot (
+                        INSERT INTO {safe_schema}.fct_stock_snapshot (
                             symbol, date, close_price, open_price, high_price, low_price, volume,
                             daily_return_pct, ma_7d, ma_20d, ma_50d, volatility_20d, signal,
                             fifty_two_week_high, fifty_two_week_low
@@ -300,15 +326,19 @@ def export_via_psycopg2_fallback(
                             volatility_20d = EXCLUDED.volatility_20d,
                             signal = EXCLUDED.signal,
                             fifty_two_week_high = EXCLUDED.fifty_two_week_high,
-                            fifty_two_week_low = EXCLUDED.fifty_two_week_low;
+                            fifty_two_week_low = EXCLUDED.fifty_two_week_low
+                        RETURNING (xmax = 0) AS inserted;
                     """
-                    records = [tuple(x) for x in df.to_numpy()]
-                    execute_values(cur, upsert_query, records)
+                    records = dataframe_to_sql_records(df)
+                    if records:
+                        flags = execute_values(cur, upsert_query, records, fetch=True)
+                        rows_inserted = sum(1 for (is_ins,) in flags if is_ins)
+                        rows_updated = len(flags) - rows_inserted
 
                 elif table == "agg_monthly_summary":
                     cur.execute(
                         f"""
-                        CREATE TABLE IF NOT EXISTS {target_schema}.agg_monthly_summary (
+                        CREATE TABLE IF NOT EXISTS {safe_schema}.agg_monthly_summary (
                             symbol VARCHAR,
                             month_start DATE,
                             min_trading_date DATE,
@@ -324,7 +354,7 @@ def export_via_psycopg2_fallback(
                         """
                     )
                     upsert_query = f"""
-                        INSERT INTO {target_schema}.agg_monthly_summary (
+                        INSERT INTO {safe_schema}.agg_monthly_summary (
                             symbol, month_start, min_trading_date, max_trading_date,
                             monthly_high, monthly_low, avg_closing_price, avg_daily_return,
                             total_monthly_volume, trading_days_count
@@ -337,20 +367,27 @@ def export_via_psycopg2_fallback(
                             avg_closing_price = EXCLUDED.avg_closing_price,
                             avg_daily_return = EXCLUDED.avg_daily_return,
                             total_monthly_volume = EXCLUDED.total_monthly_volume,
-                            trading_days_count = EXCLUDED.trading_days_count;
+                            trading_days_count = EXCLUDED.trading_days_count
+                        RETURNING (xmax = 0) AS inserted;
                     """
-                    records = [tuple(x) for x in df.to_numpy()]
-                    execute_values(cur, upsert_query, records)
+                    records = dataframe_to_sql_records(df)
+                    if records:
+                        flags = execute_values(cur, upsert_query, records, fetch=True)
+                        rows_inserted = sum(1 for (is_ins,) in flags if is_ins)
+                        rows_updated = len(flags) - rows_inserted
 
                 pg_conn.commit()
                 duration = round(time.time() - t_start, 3)
-                logger.info(f"[{table}] Successfully exported {source_count} rows in {duration}s via psycopg2 fallback.")
+                logger.info(
+                    f"[{table}] Exported {source_count} rows (inserted={rows_inserted}, "
+                    f"updated={rows_updated}) in {duration}s via psycopg2 fallback."
+                )
 
                 summary["tables"][table] = {
                     "source_rows_read": source_count,
-                    "rows_inserted": source_count,
-                    "rows_updated": 0,
-                    "total_exported": source_count,
+                    "rows_inserted": rows_inserted,
+                    "rows_updated": rows_updated,
+                    "total_exported": rows_inserted + rows_updated,
                     "duration_seconds": duration,
                 }
 

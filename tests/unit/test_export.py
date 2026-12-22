@@ -2,8 +2,13 @@
 
 import pytest
 import duckdb
-from pathlib import Path
-from src.export.publish_to_postgres import publish_gold_marts, SUPPORTED_TABLES
+import pandas as pd
+from src.export.publish_to_postgres import (
+    SUPPORTED_TABLES,
+    dataframe_to_sql_records,
+    publish_gold_marts,
+    validate_schema_name,
+)
 
 
 @pytest.fixture
@@ -39,3 +44,26 @@ def test_publish_gold_marts_invalid_db_path(tmp_path):
     invalid_path = tmp_path / "non_existent.duckdb"
     with pytest.raises(FileNotFoundError, match="DuckDB database file not found"):
         publish_gold_marts(target_table="all", db_path=invalid_path, dry_run=True)
+
+
+def test_validate_schema_name_rejects_sql_injection():
+    assert validate_schema_name("analytics_prod") == "analytics_prod"
+    with pytest.raises(ValueError, match="Invalid PostgreSQL schema name"):
+        validate_schema_name("public; DROP TABLE users;--")
+    with pytest.raises(ValueError, match="Invalid PostgreSQL schema name"):
+        validate_schema_name("1invalid")
+
+
+def test_dataframe_to_sql_records_converts_nan_to_none():
+    df = pd.DataFrame(
+        {
+            "symbol": ["AAPL", "MSFT"],
+            "ma_50d": [180.5, float("nan")],
+            "date": [pd.Timestamp("2026-01-01"), pd.NaT],
+        }
+    )
+    records = dataframe_to_sql_records(df)
+    assert records[0][0] == "AAPL"
+    assert records[0][1] == 180.5
+    assert records[1][1] is None
+    assert records[1][2] is None

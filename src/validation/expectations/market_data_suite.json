@@ -23,48 +23,76 @@
     {
       "expectation_type": "expect_column_values_to_not_be_null",
       "kwargs": {
-        "column": "symbol",
-        "mostly": 0.95
+        "column": "symbol"
       },
       "meta": {}
     },
     {
       "expectation_type": "expect_column_values_to_not_be_null",
       "kwargs": {
-        "column": "date",
-        "mostly": 0.95
+        "column": "date"
       },
       "meta": {}
     },
     {
       "expectation_type": "expect_column_values_to_not_be_null",
+      "kwargs": {
+        "column": "open"
+      },
+      "meta": {}
+    },
+    {
+      "expectation_type": "expect_column_values_to_not_be_null",
+      "kwargs": {
+        "column": "high"
+      },
+      "meta": {}
+    },
+    {
+      "expectation_type": "expect_column_values_to_not_be_null",
+      "kwargs": {
+        "column": "low"
+      },
+      "meta": {}
+    },
+    {
+      "expectation_type": "expect_column_values_to_not_be_null",
+      "kwargs": {
+        "column": "close"
+      },
+      "meta": {}
+    },
+    {
+      "expectation_type": "expect_column_values_to_not_be_null",
+      "kwargs": {
+        "column": "volume"
+      },
+      "meta": {}
+    },
+    {
+      "expectation_type": "expect_column_values_to_be_between",
       "kwargs": {
         "column": "open",
-        "mostly": 0.95
+        "min_value": 0.0001,
+        "strict_min": true
       },
       "meta": {}
     },
     {
-      "expectation_type": "expect_column_values_to_not_be_null",
+      "expectation_type": "expect_column_values_to_be_between",
       "kwargs": {
         "column": "high",
-        "mostly": 0.95
+        "min_value": 0.0001,
+        "strict_min": true
       },
       "meta": {}
     },
     {
-      "expectation_type": "expect_column_values_to_not_be_null",
+      "expectation_type": "expect_column_values_to_be_between",
       "kwargs": {
         "column": "low",
-        "mostly": 0.95
-      },
-      "meta": {}
-    },
-    {
-      "expectation_type": "expect_column_values_to_not_be_null",
-      "kwargs": {
-        "column": "close",
-        "mostly": 0.95
+        "min_value": 0.0001,
+        "strict_min": true
       },
       "meta": {}
     },
@@ -82,6 +110,15 @@
       "kwargs": {
         "column": "volume",
         "min_value": 0
+      },
+      "meta": {}
+    },
+    {
+      "expectation_type": "expect_column_pair_values_A_to_be_greater_than_B",
+      "kwargs": {
+        "column_A": "high",
+        "column_B": "low",
+        "or_equal": true
       },
       "meta": {}
     }
