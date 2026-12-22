@@ -36,12 +36,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      # Step 4: Daily incremental market data ingestion via Alpha Vantage
+      # Step 4: Daily incremental market data ingestion (AV with circuit-breaker yfinance fallback)
       - name: 4. Daily Incremental Ingestion (Alpha Vantage)
         timeout-minutes: 5
         env:
           ALPHA_VANTAGE_API_KEY: ${{ secrets.ALPHA_VANTAGE_API_KEY }}
-          DEFAULT_SYMBOLS: "AAPL,MSFT,GOOGL,AMZN,NVDA,META,TSLA"
+          ALPHA_VANTAGE_PACING_SECONDS: "12.5"
+          DEFAULT_SYMBOLS: "AAPL,MSFT,GOOGL,AMZN,META,NVDA,TSLA"
         run: |
           python -m src.ingestion.alpha_vantage_incremental
 

@@ -309,7 +309,7 @@ Access local monitoring services:
 
 ##  Sample Analytical Queries
 
-The repository includes 15 interview-ready DuckDB analytical SQL queries in [`analytics/queries.sql`](file:///c:/Users/AYUSH%20SINGH/Documents/GitHub/financial-market-lakehouse/analytics/queries.sql):
+The repository includes 15 interview-ready DuckDB analytical SQL queries in [`analytics/queries.sql`](analytics/queries.sql):
 
 - **Golden & Death Cross Signals**: Moving average crossover technical indicators (`7-day MA` vs. `20-day MA`).
 - **Peak-to-Trough Drawdowns**: Windowed running-peak drawdown analysis per symbol.
@@ -379,8 +379,8 @@ uvicorn src.api.main:app --host 0.0.0.0 --port 8000 --reload
 - Interactive Swagger UI: 👉 [**http://localhost:8000/docs**](http://localhost:8000/docs)
 - Interactive ReDoc: 👉 [**http://localhost:8000/redoc**](http://localhost:8000/redoc)
 
-### Free Cloud Deployment Alternatives
-3. **Local Docker Compose**: Add container service to `docker-compose.yml` for unified local stack.
+### Local Deployment
+1. **Local Docker Compose**: Run the unified container stack defined in `docker-compose.yml`.
 
 ---
 

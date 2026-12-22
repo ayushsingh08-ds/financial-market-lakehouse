@@ -1,4 +1,4 @@
--- Fact model producing a single latest snapshot row per ticker symbol for fast API and widget consumption
+-- Fact model: latest single-row snapshot per ticker symbol for API and widget consumption
 WITH prices AS (
     SELECT
         symbol,
@@ -63,23 +63,26 @@ joined_metrics AS (
         m.ma_20d,
         m.ma_50d,
         v.volatility_20d,
+        p.fifty_two_week_high,
+        p.fifty_two_week_low,
         CASE
             WHEN m.prev_ma_7d <= m.prev_ma_20d AND m.ma_7d > m.ma_20d THEN 'GOLDEN_CROSS_BULLISH'
             WHEN m.prev_ma_7d >= m.prev_ma_20d AND m.ma_7d < m.ma_20d THEN 'DEATH_CROSS_BEARISH'
             ELSE 'NEUTRAL'
-        END AS signal,
-        p.fifty_two_week_high,
-        p.fifty_two_week_low
-    FROM prices p
-    LEFT JOIN daily_returns r
-        ON p.symbol = r.symbol
-       AND p.date = r.date
-    LEFT JOIN moving_averages m
-        ON p.symbol = m.symbol
-       AND p.date = m.date
-    LEFT JOIN volatility v
-        ON p.symbol = v.symbol
-       AND p.date = v.date
+        END AS signal
+    FROM prices AS p
+    LEFT JOIN daily_returns AS r
+        ON
+            p.symbol = r.symbol
+            AND p.date = r.date
+    LEFT JOIN moving_averages AS m
+        ON
+            p.symbol = m.symbol
+            AND p.date = m.date
+    LEFT JOIN volatility AS v
+        ON
+            p.symbol = v.symbol
+            AND p.date = v.date
 ),
 
 latest_records AS (

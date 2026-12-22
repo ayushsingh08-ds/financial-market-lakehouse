@@ -35,17 +35,21 @@ jobs:
         run: |
           python -m pytest tests/ -v
 
-      - name: Lint dbt SQL Models with SQLFluff
-        run: |
-          sqlfluff lint dbt/models --dialect duckdb
-
       - name: Seed Test Data & Run dbt Build + Tests
+        env:
+          DUCKDB_PATH: ${{ github.workspace }}/metadata/pipeline.duckdb
         run: |
-          mkdir -p storage/silver/year=2024/month=01/day=01
+          mkdir -p storage/silver/year=2024/month=01/day=01 metadata
           python -c "import pandas as pd; df = pd.DataFrame({'symbol': ['AAPL'], 'date': ['2024-01-01'], 'open': [180.0], 'high': [182.0], 'low': [179.0], 'close': [181.5], 'volume': [50000000], 'ingestion_timestamp': ['2024-01-01T16:00:00Z'], 'source': ['yfinance']}); df.to_parquet('storage/silver/year=2024/month=01/day=01/sample.parquet', engine='pyarrow')"
           dbt deps --project-dir ./dbt --profiles-dir ./dbt
           dbt run --project-dir ./dbt --profiles-dir ./dbt
           dbt test --project-dir ./dbt --profiles-dir ./dbt
+
+      - name: Lint dbt SQL Models with SQLFluff
+        env:
+          DUCKDB_PATH: ${{ github.workspace }}/metadata/pipeline.duckdb
+        run: |
+          sqlfluff lint dbt/models --dialect duckdb
 
       - name: Build Docker Compose Infrastructure Containers
         run: |

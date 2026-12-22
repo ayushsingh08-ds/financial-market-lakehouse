@@ -20,7 +20,8 @@ SELECT
     p.date,
     p.close,
     r.daily_return
-FROM prices p
-JOIN returns r
-    ON p.symbol = r.symbol
-   AND p.date = r.date
+FROM prices AS p
+INNER JOIN returns AS r
+    ON
+        p.symbol = r.symbol
+        AND p.date = r.date

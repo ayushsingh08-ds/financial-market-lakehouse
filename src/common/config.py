@@ -28,10 +28,17 @@ class Settings:
 
     # Market Data API Configurations
     ALPHA_VANTAGE_API_KEY: str = os.getenv("ALPHA_VANTAGE_API_KEY", "")
+    ALPHA_VANTAGE_PACING_SECONDS: float = float(
+        os.getenv("ALPHA_VANTAGE_PACING_SECONDS", "12.5")
+    )
     DEFAULT_SYMBOLS: List[str] = field(
-        default_factory=lambda: os.getenv(
-            "DEFAULT_SYMBOLS", "AAPL,MSFT,GOOGL,AMZN,NVDA"
-        ).split(",")
+        default_factory=lambda: [
+            sym.strip().upper()
+            for sym in os.getenv(
+                "DEFAULT_SYMBOLS", "AAPL,MSFT,GOOGL,AMZN,META,NVDA,TSLA"
+            ).split(",")
+            if sym.strip()
+        ]
     )
 
     # API Retry & Resilience
@@ -39,6 +46,7 @@ class Settings:
     RETRY_BACKOFF_FACTOR: float = float(os.getenv("RETRY_BACKOFF_FACTOR", "2.0"))
 
     # Services & Endpoints
+    USE_MINIO: bool = os.getenv("USE_MINIO", "false").lower() in ("1", "true", "yes")
     MINIO_ENDPOINT: str = os.getenv("MINIO_ENDPOINT", "http://localhost:9000")
     MINIO_ROOT_USER: str = os.getenv("MINIO_ROOT_USER", "minioadmin")
     MINIO_ROOT_PASSWORD: str = os.getenv("MINIO_ROOT_PASSWORD", "minioadmin")
@@ -63,7 +71,6 @@ class Settings:
     AI_EXPLANATION_MODE: str = os.getenv("AI_EXPLANATION_MODE", "llm")
     OPENROUTER_SITE_URL: str = os.getenv("OPENROUTER_SITE_URL", "")
     OPENROUTER_APP_NAME: str = os.getenv("OPENROUTER_APP_NAME", "Financial Market Lakehouse")
-
 
 
 # Global singleton instance for settings access

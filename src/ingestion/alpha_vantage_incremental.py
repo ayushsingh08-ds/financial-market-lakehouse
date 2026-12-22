@@ -19,6 +19,7 @@ import yfinance as yf
 from src.common.config import settings
 from src.common.logger import get_logger
 from src.common.schemas import (
+    CANONICAL_COLUMNS,
     COL_CLOSE,
     COL_DATE,
     COL_HIGH,
@@ -39,8 +40,12 @@ from src.ingestion.metadata import (
 
 logger = get_logger(__name__)
 
-INCREMENTAL_SYMBOLS: List[str] = ["AAPL", "MSFT", "GOOG", "AMZN", "META", "NVDA", "TSLA"]
+INCREMENTAL_SYMBOLS: List[str] = list(settings.DEFAULT_SYMBOLS)
 ALPHA_VANTAGE_BASE_URL: str = "https://www.alphavantage.co/query"
+
+
+class AlphaVantageRateLimitError(RuntimeError):
+    """Raised when Alpha Vantage returns a rate-limit or daily quota notice."""
 
 
 def fetch_alpha_vantage_daily(
@@ -49,20 +54,21 @@ def fetch_alpha_vantage_daily(
     max_retries: int = 3,
     backoff_factor: float = 2.0,
 ) -> Dict[str, Any]:
-    """Fetch daily time series data from Alpha Vantage API with rate-limit retries.
+    """Fetch daily time series data from Alpha Vantage API with fail-fast rate-limit handling.
 
     Args:
         symbol: Ticker symbol (e.g. 'AAPL').
         api_key: Alpha Vantage API key string.
-        max_retries: Maximum retry attempts for API calls.
+        max_retries: Maximum retry attempts for transient network errors.
         backoff_factor: Multiplicative factor for retry delays.
 
     Returns:
         Dict[str, Any]: Raw JSON response payload from Alpha Vantage.
 
     Raises:
+        AlphaVantageRateLimitError: Immediately when API returns a quota/rate-limit notice.
         ValueError: If API key is missing or response contains API errors.
-        RuntimeError: If requests fail after all retries.
+        RuntimeError: If network requests fail after all retries.
     """
     if not api_key:
         raise ValueError("ALPHA_VANTAGE_API_KEY environment variable is not set.")
@@ -84,25 +90,21 @@ def fetch_alpha_vantage_daily(
             response.raise_for_status()
             data = response.json()
 
-            # Handle Information messages or rate limit notes
+            # Fail fast on quota/rate-limit notices so the caller can trip the circuit breaker
+            # and switch to yfinance fallback instead of breaching CI step timeouts.
             if "Information" in data:
                 info_msg = data["Information"]
-                logger.warning(f"Alpha Vantage Information notice received for '{symbol}': {info_msg}")
-                if attempt < max_retries:
-                    logger.info("Sleeping 15s before retrying Alpha Vantage request...")
-                    time.sleep(15)
-                    continue
-                raise ValueError(f"Alpha Vantage Information response for '{symbol}': {info_msg}")
+                logger.warning(f"Alpha Vantage Information notice for '{symbol}': {info_msg}")
+                raise AlphaVantageRateLimitError(
+                    f"Alpha Vantage quota/rate notice for '{symbol}': {info_msg}"
+                )
 
             if "Note" in data:
                 note_msg = data["Note"]
-                logger.warning(f"Alpha Vantage rate limit note received for '{symbol}': {note_msg}")
-                if attempt < max_retries:
-                    logger.info("Sleeping 15s before retrying Alpha Vantage request...")
-                    time.sleep(15)
-                    continue
-                raise RuntimeError(f"Rate limit exceeded for '{symbol}': {note_msg}")
-
+                logger.warning(f"Alpha Vantage rate limit note for '{symbol}': {note_msg}")
+                raise AlphaVantageRateLimitError(
+                    f"Alpha Vantage rate limit exceeded for '{symbol}': {note_msg}"
+                )
 
             if "Error Message" in data:
                 raise ValueError(f"Alpha Vantage API error for '{symbol}': {data['Error Message']}")
@@ -130,7 +132,10 @@ def fetch_yfinance_fallback_df(symbol: str, last_processed: Optional[datetime] =
     logger.info(f"[{symbol}] Fetching real market data via yfinance fallback...")
     session = requests.Session()
     session.headers.update({
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        )
     })
 
     ticker = yf.Ticker(symbol, session=session)
@@ -189,7 +194,7 @@ def parse_and_filter_daily_payload(
     time_series = payload.get("Time Series (Daily)", {})
     if not time_series:
         logger.info(f"No daily records found in payload for symbol '{symbol}'.")
-        return pd.DataFrame(columns=validate_market_data_schema.__doc__)  # Return empty structure
+        return pd.DataFrame(columns=CANONICAL_COLUMNS)
 
     rows: List[Dict[str, Any]] = []
     ingestion_ts = datetime.now(timezone.utc).isoformat()
@@ -217,21 +222,26 @@ def parse_and_filter_daily_payload(
 
     if not rows:
         logger.info(f"No new records found for symbol '{symbol}' after watermark date {last_processed}.")
-        return pd.DataFrame(columns=[
-            COL_SYMBOL, COL_DATE, COL_OPEN, COL_HIGH, COL_LOW, COL_CLOSE,
-            COL_VOLUME, "ingestion_timestamp", COL_SOURCE
-        ])
+        return pd.DataFrame(columns=CANONICAL_COLUMNS)
 
     df = pd.DataFrame(rows)
     return validate_market_data_schema(df)
 
 
-def save_bronze_json(df: pd.DataFrame, base_dir: Optional[Path] = None) -> int:
-    """Partition raw canonical records as JSON under Bronze layer storage.
+def save_bronze_json(
+    df: pd.DataFrame,
+    base_dir: Optional[Path] = None,
+    batch_id: Optional[str] = None,
+) -> int:
+    """Partition raw canonical records as immutable JSON batch files under Bronze layer.
+
+    Each invocation writes a unique batch file per date partition instead of mutating
+    existing raw JSON files, preserving replayability and eliminating overwrite risk.
 
     Args:
         df: Canonical market DataFrame.
         base_dir: Target Bronze directory path.
+        batch_id: Optional unique batch identifier (generated if omitted).
 
     Returns:
         int: Total saved partition files count.
@@ -240,6 +250,7 @@ def save_bronze_json(df: pd.DataFrame, base_dir: Optional[Path] = None) -> int:
         return 0
 
     target_base = base_dir or settings.BRONZE_DIR
+    batch_token = batch_id or uuid.uuid4().hex[:8]
     records = df.to_dict(orient="records")
     saved_files = 0
 
@@ -250,19 +261,8 @@ def save_bronze_json(df: pd.DataFrame, base_dir: Optional[Path] = None) -> int:
 
     for date_str, group_records in date_groups.items():
         partition_dir = build_partition_path(target_base, date_str)
-        file_path = partition_dir / f"alpha_vantage_raw_{date_str}.json"
-
-        existing_records = []
-        if file_path.exists():
-            try:
-                import json
-                with open(file_path, "r", encoding="utf-8") as f:
-                    existing_records = json.load(f)
-            except Exception:
-                existing_records = []
-
-        combined_records = existing_records + group_records
-        write_json(combined_records, file_path)
+        file_path = partition_dir / f"alpha_vantage_raw_{date_str}_{batch_token}.json"
+        write_json(group_records, file_path)
         saved_files += 1
 
     return saved_files
@@ -277,8 +277,12 @@ def run_incremental(
 ) -> Dict[str, Any]:
     """Execute incremental Alpha Vantage market data ingestion pipeline.
 
+    Uses a per-run circuit breaker: if Alpha Vantage returns a rate-limit or daily
+    quota notice, remaining symbols immediately fall back to yfinance without
+    sleeping on repeated doomed API calls.
+
     Args:
-        symbols: Ticker symbols list (defaults to INCREMENTAL_SYMBOLS).
+        symbols: Ticker symbols list (defaults to settings.DEFAULT_SYMBOLS).
         api_key: Alpha Vantage API key (defaults to settings.ALPHA_VANTAGE_API_KEY).
         run_id: Unique execution identifier.
         bronze_dir: Optional target Bronze directory.
@@ -287,8 +291,9 @@ def run_incremental(
     Returns:
         Dict[str, Any]: Pipeline execution summary metrics.
     """
-    target_symbols = symbols or INCREMENTAL_SYMBOLS
-    key = api_key or settings.ALPHA_VANTAGE_API_KEY
+    target_symbols = symbols or list(settings.DEFAULT_SYMBOLS)
+    key = api_key if api_key is not None else settings.ALPHA_VANTAGE_API_KEY
+    pacing_seconds = settings.ALPHA_VANTAGE_PACING_SECONDS
     pipeline_name = "alpha_vantage_incremental"
     execution_id = run_id or f"inc_{uuid.uuid4().hex[:8]}"
     start_time = time.time()
@@ -307,16 +312,21 @@ def run_incremental(
     total_rows = 0
     symbol_metrics: Dict[str, int] = {}
     max_date_processed: Optional[datetime] = last_processed
+    av_quota_exhausted = False
+    av_calls_made = 0
 
     try:
-        for idx, symbol in enumerate(target_symbols):
+        for symbol in target_symbols:
             df_new = pd.DataFrame()
-            
-            # Attempt Alpha Vantage ingestion if API key is configured
-            if key:
-                if idx > 0:
-                    logger.info("Pacing API requests (sleeping 15s for Alpha Vantage rate limits)...")
-                    time.sleep(15)
+
+            # Attempt Alpha Vantage ingestion only if API key is set and circuit breaker is closed
+            if key and not av_quota_exhausted:
+                if av_calls_made > 0 and pacing_seconds > 0:
+                    logger.info(
+                        f"Pacing Alpha Vantage requests (sleeping {pacing_seconds}s for rate limit)..."
+                    )
+                    time.sleep(pacing_seconds)
+                av_calls_made += 1
                 try:
                     raw_payload = fetch_alpha_vantage_daily(
                         symbol=symbol,
@@ -324,20 +334,35 @@ def run_incremental(
                         max_retries=settings.MAX_RETRIES,
                         backoff_factor=settings.RETRY_BACKOFF_FACTOR,
                     )
-                    df_new = parse_and_filter_daily_payload(raw_payload, symbol, last_processed=last_processed)
+                    df_new = parse_and_filter_daily_payload(
+                        raw_payload, symbol, last_processed=last_processed
+                    )
+                except AlphaVantageRateLimitError as rl_err:
+                    av_quota_exhausted = True
+                    logger.warning(
+                        f"Alpha Vantage circuit breaker tripped on '{symbol}': {rl_err}. "
+                        "Using yfinance fallback for this and remaining symbols."
+                    )
+                    df_new = fetch_yfinance_fallback_df(symbol, last_processed=last_processed)
                 except Exception as av_err:
                     logger.warning(
-                        f"Alpha Vantage ingestion failed for '{symbol}': {str(av_err)}. "
+                        f"Alpha Vantage ingestion failed for '{symbol}': {av_err}. "
                         "Switching to yfinance fallback for real market data..."
                     )
                     df_new = fetch_yfinance_fallback_df(symbol, last_processed=last_processed)
             else:
-                logger.info(f"ALPHA_VANTAGE_API_KEY not configured. Fetching '{symbol}' via yfinance fallback...")
+                reason = (
+                    "circuit breaker open" if av_quota_exhausted else "ALPHA_VANTAGE_API_KEY not configured"
+                )
+                logger.info(f"[{symbol}] Skipping Alpha Vantage ({reason}); using yfinance fallback.")
                 df_new = fetch_yfinance_fallback_df(symbol, last_processed=last_processed)
 
-
             if not df_new.empty:
-                save_bronze_json(df_new, base_dir=bronze_dir)
+                save_bronze_json(
+                    df_new,
+                    base_dir=bronze_dir,
+                    batch_id=f"{execution_id}_{symbol.lower()}",
+                )
                 rows_count = len(df_new)
                 total_rows += rows_count
                 symbol_metrics[symbol] = rows_count
@@ -351,13 +376,12 @@ def run_incremental(
             logger.info(f"Ingested {symbol_metrics[symbol]} incremental records for '{symbol}'.")
 
         duration = round(time.time() - start_time, 2)
-        watermark = max_date_processed or datetime.now()
 
-        # 2. Update audit state and watermark in metadata database
+        # 2. Update audit state and watermark in metadata database (watermark unchanged if None)
         complete_run(
             run_id=execution_id,
             pipeline_name=pipeline_name,
-            last_processed_timestamp=watermark,
+            last_processed_timestamp=max_date_processed,
             rows_ingested=total_rows,
             status="SUCCESS",
             notes=f"Ingested {total_rows} new records across {len(target_symbols)} symbols in {duration}s",
@@ -375,6 +399,7 @@ def run_incremental(
             "total_rows": total_rows,
             "symbol_metrics": symbol_metrics,
             "duration_seconds": duration,
+            "av_circuit_breaker_tripped": av_quota_exhausted,
         }
 
     except Exception as err:

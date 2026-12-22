@@ -89,3 +89,36 @@ def test_pipeline_run_lifecycle_failure(test_db):
     conn.close()
     assert res[0] == "FAILED"
     assert res[1] == "API rate limit exceeded"
+
+
+def test_complete_run_none_watermark_preserves_state(test_db):
+    pipeline = "market_pipeline"
+    start_run("run_empty_1", pipeline, db_path=test_db)
+    complete_run(
+        run_id="run_empty_1",
+        pipeline_name=pipeline,
+        last_processed_timestamp=None,
+        rows_ingested=0,
+        db_path=test_db,
+    )
+    assert get_last_processed(pipeline, db_path=test_db) is None
+
+    initial_watermark = datetime(2024, 2, 1, 0, 0, 0)
+    start_run("run_seed", pipeline, db_path=test_db)
+    complete_run(
+        run_id="run_seed",
+        pipeline_name=pipeline,
+        last_processed_timestamp=initial_watermark,
+        rows_ingested=10,
+        db_path=test_db,
+    )
+
+    start_run("run_empty_2", pipeline, db_path=test_db)
+    complete_run(
+        run_id="run_empty_2",
+        pipeline_name=pipeline,
+        last_processed_timestamp=None,
+        rows_ingested=0,
+        db_path=test_db,
+    )
+    assert get_last_processed(pipeline, db_path=test_db) == initial_watermark

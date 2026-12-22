@@ -11,5 +11,9 @@ SELECT
     symbol,
     date,
     daily_return,
-    {{ rolling_volatility('daily_return', 20, partition_by='symbol', order_by='date') }} AS volatility_20d
+    {{
+        rolling_volatility(
+            'daily_return', 20, partition_by='symbol', order_by='date'
+        )
+    }} AS volatility_20d
 FROM daily_returns

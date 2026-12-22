@@ -122,7 +122,7 @@ def start_run(run_id: str, pipeline_name: str, db_path: Optional[Path] = None) -
 def complete_run(
     run_id: str,
     pipeline_name: str,
-    last_processed_timestamp: datetime,
+    last_processed_timestamp: Optional[datetime],
     rows_ingested: int,
     status: str = "SUCCESS",
     notes: Optional[str] = None,
@@ -131,12 +131,14 @@ def complete_run(
     """Record successful completion of a pipeline run and update watermark timestamp.
 
     Updates pipeline_metadata.last_processed_timestamp strictly within a database
-    transaction upon success.
+    transaction upon success, and skips advancing the watermark when
+    last_processed_timestamp is None (e.g., an empty run with no new records).
 
     Args:
         run_id: Unique execution identifier.
         pipeline_name: Unique identifier for the pipeline.
-        last_processed_timestamp: High-watermark timestamp processed in this run.
+        last_processed_timestamp: High-watermark timestamp processed in this run,
+            or None to leave the existing watermark unchanged.
         rows_ingested: Total count of records ingested/processed.
         status: Final run status string (defaults to 'SUCCESS').
         notes: Optional informational notes or context.
@@ -159,17 +161,18 @@ def complete_run(
             [datetime.now(), status, rows_ingested, notes, run_id],
         )
 
-        # 2. Update or insert pipeline metadata watermark timestamp
-        conn.execute(
-            """
-            INSERT INTO pipeline_metadata (pipeline_name, last_processed_timestamp, updated_at)
-            VALUES (?, ?, ?)
-            ON CONFLICT (pipeline_name) DO UPDATE SET
-                last_processed_timestamp = EXCLUDED.last_processed_timestamp,
-                updated_at = EXCLUDED.updated_at
-            """,
-            [pipeline_name, last_processed_timestamp, datetime.now()],
-        )
+        # 2. Update or insert pipeline metadata watermark timestamp only when non-null
+        if last_processed_timestamp is not None:
+            conn.execute(
+                """
+                INSERT INTO pipeline_metadata (pipeline_name, last_processed_timestamp, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT (pipeline_name) DO UPDATE SET
+                    last_processed_timestamp = EXCLUDED.last_processed_timestamp,
+                    updated_at = EXCLUDED.updated_at
+                """,
+                [pipeline_name, last_processed_timestamp, datetime.now()],
+            )
 
         conn.execute("COMMIT")
         logger.info(
