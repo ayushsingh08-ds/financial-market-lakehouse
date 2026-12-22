@@ -52,3 +52,44 @@ def test_call_openrouter_api_success(mock_post):
     }
     res = call_openrouter_api(snapshot, "openrouter/free", api_key="sk-or-v1-test-key")
     assert "AAPL closed at $187.80" in res
+
+
+@patch("src.ai.explanation_service.get_db_connection")
+@patch("src.ai.explanation_service.init_explanations_table")
+@patch("src.ai.explanation_service.check_cached_explanation", return_value=None)
+@patch("src.ai.explanation_service.fetch_snapshot_records")
+def test_generate_explanations_strict_llm_fails_without_key(
+    mock_fetch, _mock_cache, _mock_init, mock_conn
+):
+    mock_conn.return_value = ("duckdb", MagicMock())
+    mock_fetch.return_value = [{"symbol": "AAPL", "date": "2026-07-26", "close_price": 187.8}]
+
+    with patch.dict(
+        "os.environ",
+        {"AI_EXPLANATION_MODE": "llm", "OPENROUTER_API_KEY": ""},
+        clear=False,
+    ):
+        with pytest.raises(ValueError, match="OPENROUTER_API_KEY is missing"):
+            generate_explanations(symbol="AAPL", allow_partial_success=False)
+
+
+@patch("src.ai.explanation_service.save_cached_explanation")
+@patch("src.ai.explanation_service.get_db_connection")
+@patch("src.ai.explanation_service.init_explanations_table")
+@patch("src.ai.explanation_service.check_cached_explanation", return_value=None)
+@patch("src.ai.explanation_service.fetch_snapshot_records")
+def test_generate_explanations_auto_mode_tags_rule_based_fallback(
+    mock_fetch, _mock_cache, _mock_init, mock_conn, _mock_save
+):
+    mock_conn.return_value = ("duckdb", MagicMock())
+    mock_fetch.return_value = [{"symbol": "AAPL", "date": "2026-07-26", "close_price": 187.8}]
+
+    with patch.dict(
+        "os.environ",
+        {"AI_EXPLANATION_MODE": "auto", "OPENROUTER_API_KEY": ""},
+        clear=False,
+    ):
+        summary = generate_explanations(symbol="AAPL", allow_partial_success=False)
+
+    assert summary["generated_count"] == 1
+    assert summary["results"][0]["source"] == "rule_based"

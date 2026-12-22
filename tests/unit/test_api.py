@@ -50,10 +50,7 @@ def mock_postgres_db():
     mock_cur.fetchall.side_effect = mock_fetchall
     mock_conn.cursor.return_value.__enter__.return_value = mock_cur
 
-    with (
-        patch("src.api.services.query_service.get_postgres_connection", return_value=mock_conn),
-        patch("src.api.routes.health.get_postgres_connection", return_value=mock_conn),
-    ):
+    with patch("src.api.services.query_service.get_postgres_connection", return_value=mock_conn):
         yield mock_conn
 
 
@@ -133,3 +130,56 @@ def test_api_database_disconnection_error():
         payload = response.json()
         assert "detail" in payload
         assert "Database Connection Error" in payload["detail"]
+
+
+def test_api_duckdb_backend_serves_real_duckdb(tmp_path):
+    """Test API_DATA_BACKEND=duckdb serves real rows from DuckDB without Postgres."""
+    import duckdb
+
+    db_path = tmp_path / "api_test.duckdb"
+    conn = duckdb.connect(str(db_path))
+    conn.execute(
+        """
+        CREATE TABLE fct_stock_snapshot (
+            symbol VARCHAR PRIMARY KEY,
+            date DATE,
+            close_price DOUBLE,
+            open_price DOUBLE,
+            high_price DOUBLE,
+            low_price DOUBLE,
+            volume BIGINT,
+            daily_return_pct DOUBLE,
+            ma_7d DOUBLE,
+            ma_20d DOUBLE,
+            ma_50d DOUBLE,
+            volatility_20d DOUBLE,
+            signal VARCHAR,
+            fifty_two_week_high DOUBLE,
+            fifty_two_week_low DOUBLE
+        );
+        INSERT INTO fct_stock_snapshot VALUES (
+            'NVDA', DATE '2026-12-01', 142.5, 140.0, 144.0, 139.5, 40000000,
+            1.78, 140.2, 138.0, 132.0, 0.025, 'GOLDEN_CROSS_BULLISH', 150.0, 95.0
+        );
+        """
+    )
+    conn.close()
+
+    with patch.dict(
+        "os.environ",
+        {"API_DATA_BACKEND": "duckdb", "DUCKDB_PATH": str(db_path)},
+        clear=False,
+    ):
+        health = client.get("/api/v1/health")
+        assert health.status_code == 200
+        assert health.json()["backend"] == "duckdb"
+
+        snap = client.get("/api/v1/snapshot/NVDA")
+        assert snap.status_code == 200
+        assert snap.json()["symbol"] == "NVDA"
+        assert snap.json()["close_price"] == 142.5
+
+        sig = client.get("/api/v1/signals")
+        assert sig.status_code == 200
+        assert sig.json()["backend"] == "duckdb"
+        assert sig.json()["total"] == 1

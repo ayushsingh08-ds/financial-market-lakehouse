@@ -91,3 +91,57 @@ def test_run_bronze_to_silver_pipeline(tmp_path):
     assert summary["status"] == "SUCCESS"
     assert summary["output_rows"] == 1
     assert summary["partition_files_written"] == 1
+    assert summary["quarantined_rows"] == 0
+    assert str(df_result["ingestion_timestamp"].dtype).endswith("UTC]")
+
+
+def test_bronze_to_silver_quarantines_bad_rows_and_preserves_utc_timestamp(tmp_path):
+    import json
+
+    bronze_dir = tmp_path / "bronze"
+    silver_dir = tmp_path / "silver"
+    quarantine_dir = tmp_path / "quarantine"
+    partition_dir = bronze_dir / "year=2024" / "month=01" / "day=01"
+    partition_dir.mkdir(parents=True, exist_ok=True)
+
+    records = [
+        {
+            "symbol": "AAPL",
+            "date": "2024-01-01",
+            "open": 180.0,
+            "high": 182.0,
+            "low": 179.0,
+            "close": 181.5,
+            "volume": 100000,
+            "ingestion_timestamp": "2024-01-01T16:00:00Z",
+            "source": "yfinance",
+        },
+        {
+            "symbol": "BAD",
+            "date": "2024-01-01",
+            "open": 180.0,
+            "high": 170.0,  # invalid: high < low
+            "low": 175.0,
+            "close": -1.0,  # invalid: negative close
+            "volume": 1000,
+            "ingestion_timestamp": "2024-01-01T16:00:00Z",
+            "source": "yfinance",
+        },
+    ]
+    (partition_dir / "yfinance_raw_2024-01-01_mix.json").write_text(
+        json.dumps(records), encoding="utf-8"
+    )
+
+    df_silver, summary = run_bronze_to_silver_pipeline(
+        bronze_dir=bronze_dir,
+        silver_dir=silver_dir,
+        quarantine_dir=quarantine_dir,
+        batch_id="mix_test",
+    )
+
+    assert summary["status"] == "SUCCESS"
+    assert summary["input_rows"] == 2
+    assert summary["quarantined_rows"] == 1
+    assert summary["output_rows"] == 1
+    assert list(df_silver["symbol"]) == ["AAPL"]
+    assert len(list(quarantine_dir.rglob("*.parquet"))) == 1
