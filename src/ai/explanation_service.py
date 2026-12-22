@@ -12,7 +12,6 @@ import argparse
 import datetime
 import os
 import sys
-import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -145,7 +144,7 @@ def save_cached_explanation(
     backend: str, conn: Any, symbol: str, dt: Any, explanation: str, model_name: str, schema: str = "public"
 ):
     """Save or update generated AI explanation into snapshot_explanations."""
-    now_ts = datetime.datetime.utcnow()
+    now_ts = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     if backend == "postgres":
         with conn.cursor() as cur:
             cur.execute(
@@ -220,7 +219,6 @@ def call_openrouter_api(snapshot: Dict[str, Any], model_name: str, api_key: str)
         f"- 52-Week Range: High=${high_52w}, Low=${low_52w}\n"
     )
 
-
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
@@ -267,10 +265,12 @@ def call_openrouter_api(snapshot: Dict[str, Any], model_name: str, api_key: str)
             raise ValueError(f"OpenRouter returned empty explanation content for {symbol}.")
         return explanation
     except Exception as parse_err:
-        err_detail = f"Failed to parse OpenRouter response payload for symbol '{symbol}' on date '{dt}': {str(parse_err)}"
+        err_detail = (
+            f"Failed to parse OpenRouter response payload for symbol '{symbol}' "
+            f"on date '{dt}': {parse_err}"
+        )
         logger.error(err_detail)
         raise RuntimeError(err_detail) from parse_err
-
 
 
 def generate_rule_based_explanation(snapshot: Dict[str, Any]) -> str:
@@ -352,13 +352,45 @@ def generate_explanations(
                 try:
                     explanation = call_openrouter_api(record, model_name, api_key)
                 except Exception as err:
-                    logger.warning(f"[{sym}] OpenRouter LLM generation failed ({str(err)}). Using rule-based fallback.")
+                    if explanation_mode == "llm":
+                        logger.error(
+                            f"[{sym}] OpenRouter LLM generation failed in strict 'llm' mode: {err}"
+                        )
+                        failed_count += 1
+                        results.append({
+                            "symbol": sym,
+                            "date": str(dt),
+                            "explanation": "",
+                            "source": "error",
+                            "error": str(err),
+                        })
+                        if not allow_partial_success:
+                            raise
+                        continue
+                    logger.warning(
+                        f"[{sym}] OpenRouter LLM generation failed ({err}). "
+                        "Using rule-based fallback (AI_EXPLANATION_MODE='auto')."
+                    )
+            elif explanation_mode == "llm" and not api_key:
+                err_msg = "OPENROUTER_API_KEY is missing in strict AI_EXPLANATION_MODE='llm'."
+                logger.error(f"[{sym}] {err_msg}")
+                failed_count += 1
+                results.append({
+                    "symbol": sym,
+                    "date": str(dt),
+                    "explanation": "",
+                    "source": "error",
+                    "error": err_msg,
+                })
+                if not allow_partial_success:
+                    raise ValueError(err_msg)
+                continue
 
-            # Fallback to deterministic rule-based generator if LLM failed or key missing
+            # Fallback to deterministic rule-based generator only in 'auto' or 'rule-based' mode
             if not explanation:
                 explanation = generate_rule_based_explanation(record)
                 used_model = "rule-based-fallback"
-                logger.info(f"[{sym}] Generated rule-based fallback explanation.")
+                logger.info(f"[{sym}] Generated rule-based explanation (mode={explanation_mode}).")
 
             save_cached_explanation(backend, conn, sym, dt, explanation, used_model, schema)
             generated_count += 1
@@ -366,7 +398,7 @@ def generate_explanations(
                 "symbol": sym,
                 "date": str(dt),
                 "explanation": explanation,
-                "source": "generated",
+                "source": "rule_based" if used_model == "rule-based-fallback" else "generated",
             })
 
         return {
@@ -385,7 +417,11 @@ def main():
     parser.add_argument("--all-symbols", action="store_true", help="Process all available stock symbols")
     parser.add_argument("--symbol", type=str, default=None, help="Process single target symbol (e.g. AAPL)")
     parser.add_argument("--force-refresh", action="store_true", help="Force regenerate explanations ignoring cache")
-    parser.add_argument("--allow-partial-success", action="store_true", help="Do not exit non-zero if individual symbol fails")
+    parser.add_argument(
+        "--allow-partial-success",
+        action="store_true",
+        help="Do not exit non-zero if individual symbol fails",
+    )
 
     args = parser.parse_args()
 
@@ -415,7 +451,6 @@ def main():
             print(f"  \"{safe_explanation}\"")
         print("=" * 60)
 
-
         if summary["failed_count"] > 0 and not args.allow_partial_success:
             sys.exit(1)
         sys.exit(0)
@@ -423,7 +458,6 @@ def main():
     except Exception as err:
         print(f"\n[ERROR] Execution Error: {str(err)}", file=sys.stderr)
         sys.exit(1)
-
 
 
 if __name__ == "__main__":

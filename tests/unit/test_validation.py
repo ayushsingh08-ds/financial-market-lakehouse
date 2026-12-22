@@ -58,3 +58,26 @@ def test_load_latest_bronze_batch(tmp_path):
     # Test file not found when directory empty
     with pytest.raises(FileNotFoundError):
         load_latest_bronze_batch(bronze_dir=tmp_path)
+
+
+def test_load_bronze_batch_scoped_by_date_and_id(tmp_path):
+    import json
+
+    d1 = tmp_path / "year=2024" / "month=01" / "day=01"
+    d2 = tmp_path / "year=2024" / "month=01" / "day=02"
+    d1.mkdir(parents=True)
+    d2.mkdir(parents=True)
+
+    rec1 = [{"symbol": "AAPL", "date": "2024-01-01"}]
+    rec2 = [{"symbol": "MSFT", "date": "2024-01-02"}]
+    rec3 = [{"symbol": "NVDA", "date": "2024-01-02"}]
+
+    (d1 / "yfinance_raw_2024-01-01_b1.json").write_text(json.dumps(rec1), encoding="utf-8")
+    (d2 / "yfinance_raw_2024-01-02_b1.json").write_text(json.dumps(rec2), encoding="utf-8")
+    (d2 / "yfinance_raw_2024-01-02_b2.json").write_text(json.dumps(rec3), encoding="utf-8")
+
+    df_date = load_latest_bronze_batch(bronze_dir=tmp_path, batch_date="2024-01-02")
+    assert set(df_date["symbol"]) == {"MSFT", "NVDA"}
+
+    df_id = load_latest_bronze_batch(bronze_dir=tmp_path, batch_date="2024-01-02", batch_id="b2")
+    assert list(df_id["symbol"]) == ["NVDA"]

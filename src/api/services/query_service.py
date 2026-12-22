@@ -1,15 +1,16 @@
 """Data Query Service Layer for REST API.
 
-Enforces STRICT PostgreSQL mode. Connects directly to hosted PostgreSQL
-(Supabase / Neon / Render / Local Postgres). Raises explicit HTTP database
-connection errors if PostgreSQL is unreachable or disconnected.
+Supports configurable backends via API_DATA_BACKEND:
+- `postgres` (default, strict): connects directly to PostgreSQL; raises HTTP 503 if unavailable.
+- `duckdb`: queries local read-only DuckDB Gold mart (`metadata/pipeline.duckdb`).
+- `auto`: prefers PostgreSQL when configured and reachable; falls back to DuckDB.
 """
 
 import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-
+import duckdb
 import psycopg2
 from psycopg2.extras import RealDictCursor
 from fastapi import HTTPException, status
@@ -35,6 +36,14 @@ def load_env_file():
                         os.environ[k] = v
 
 
+def _get_backend_mode() -> str:
+    load_env_file()
+    mode = os.getenv("API_DATA_BACKEND", "postgres").strip().lower()
+    if mode not in ("postgres", "duckdb", "auto"):
+        return "postgres"
+    return mode
+
+
 def get_postgres_connection():
     """Establish connection to PostgreSQL database.
 
@@ -54,7 +63,7 @@ def get_postgres_connection():
         conn = psycopg2.connect(postgres_url, connect_timeout=5)
         return conn
     except Exception as err:
-        error_msg = f"Database Connection Error: Unable to connect to PostgreSQL. {str(err)}"
+        error_msg = f"Database Connection Error: Unable to connect to PostgreSQL. {err}"
         logger.error(error_msg)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -62,23 +71,80 @@ def get_postgres_connection():
         ) from err
 
 
+def get_duckdb_connection() -> duckdb.DuckDBPyConnection:
+    """Establish read-only connection to local DuckDB Gold database."""
+    duck_path = Path(os.getenv("DUCKDB_PATH", str(settings.DUCKDB_PATH)))
+    if not duck_path.exists():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"DuckDB database file not found at {duck_path}.",
+        )
+    return duckdb.connect(str(duck_path), read_only=True)
+
+
+def check_active_backend() -> str:
+    """Verify database connectivity according to API_DATA_BACKEND and return active backend name."""
+    mode = _get_backend_mode()
+    if mode == "duckdb":
+        conn = get_duckdb_connection()
+        conn.close()
+        return "duckdb"
+    if mode == "auto":
+        try:
+            conn = get_postgres_connection()
+            conn.close()
+            return "postgres"
+        except HTTPException:
+            conn = get_duckdb_connection()
+            conn.close()
+            return "duckdb"
+    conn = get_postgres_connection()
+    conn.close()
+    return "postgres"
+
+
+def _resolve_connection() -> Tuple[str, Any]:
+    """Return (backend_name, open_connection) respecting API_DATA_BACKEND."""
+    mode = _get_backend_mode()
+    if mode == "duckdb":
+        return "duckdb", get_duckdb_connection()
+    if mode == "auto":
+        try:
+            return "postgres", get_postgres_connection()
+        except HTTPException as pg_err:
+            logger.warning(f"PostgreSQL unavailable in auto mode ({pg_err.detail}); falling back to DuckDB.")
+            return "duckdb", get_duckdb_connection()
+    return "postgres", get_postgres_connection()
+
+
 def fetch_all_snapshots(
     limit: int = 50,
     offset: int = 0,
     search: Optional[str] = None,
 ) -> Tuple[List[Dict[str, Any]], int, str]:
-    """Fetch paginated stock snapshot records strictly from PostgreSQL.
-
-    Returns:
-        Tuple[List[Dict[str, Any]], int, str]: (records, total_count, backend_name)
-    """
-    conn = get_postgres_connection()
+    """Fetch paginated stock snapshot records from the configured backend."""
+    backend, conn = _resolve_connection()
     schema = os.getenv("POSTGRES_SCHEMA", settings.POSTGRES_SCHEMA) or "public"
 
     try:
-        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+        if backend == "duckdb":
             where_clause = ""
             params: List[Any] = []
+            if search:
+                where_clause = "WHERE UPPER(symbol) LIKE ?"
+                params.append(f"%{search.strip().upper()}%")
+            total = conn.execute(
+                f"SELECT COUNT(*) FROM main.fct_stock_snapshot {where_clause}", params
+            ).fetchone()[0]
+            df = conn.execute(
+                f"SELECT * FROM main.fct_stock_snapshot {where_clause} ORDER BY symbol LIMIT ? OFFSET ?",
+                params + [limit, offset],
+            ).df()
+            return df.to_dict(orient="records"), int(total), "duckdb"
+
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            where_clause = ""
+            params = []
             if search:
                 where_clause = "WHERE symbol ILIKE %s"
                 params.append(f"%{search.strip().upper()}%")
@@ -97,19 +163,19 @@ def fetch_all_snapshots(
 
 
 def fetch_snapshot_by_symbol(symbol: str) -> Tuple[Optional[Dict[str, Any]], str]:
-    """Fetch snapshot record for a single ticker symbol strictly from PostgreSQL.
-
-    Args:
-        symbol: Ticker symbol string.
-
-    Returns:
-        Tuple[Optional[Dict[str, Any]], str]: (record_dict_or_none, backend_name)
-    """
+    """Fetch snapshot record for a single ticker symbol from the configured backend."""
     normalized_symbol = symbol.strip().upper()
-    conn = get_postgres_connection()
+    backend, conn = _resolve_connection()
     schema = os.getenv("POSTGRES_SCHEMA", settings.POSTGRES_SCHEMA) or "public"
 
     try:
+        if backend == "duckdb":
+            df = conn.execute(
+                "SELECT * FROM main.fct_stock_snapshot WHERE UPPER(symbol) = ?",
+                [normalized_symbol],
+            ).df()
+            return (df.to_dict(orient="records")[0] if not df.empty else None), "duckdb"
+
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(
                 f"SELECT * FROM {schema}.fct_stock_snapshot WHERE symbol = %s;",
@@ -125,18 +191,30 @@ def fetch_signals(
     signal_type: Optional[str] = None,
     limit: int = 20,
 ) -> Tuple[List[Dict[str, Any]], int, str]:
-    """Fetch technical crossover signal records strictly from PostgreSQL.
-
-    Returns:
-        Tuple[List[Dict[str, Any]], int, str]: (signal_records, total_count, backend_name)
-    """
-    conn = get_postgres_connection()
+    """Fetch technical crossover signal records from the configured backend."""
+    backend, conn = _resolve_connection()
     schema = os.getenv("POSTGRES_SCHEMA", settings.POSTGRES_SCHEMA) or "public"
 
     try:
-        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+        if backend == "duckdb":
             where_clause = "WHERE signal != 'NEUTRAL'"
             params: List[Any] = []
+            if signal_type:
+                where_clause = "WHERE UPPER(signal) = ?"
+                params.append(signal_type.strip().upper())
+            total = conn.execute(
+                f"SELECT COUNT(*) FROM main.fct_stock_snapshot {where_clause}", params
+            ).fetchone()[0]
+            df = conn.execute(
+                f"SELECT symbol, date, close_price, ma_7d, ma_20d, signal "
+                f"FROM main.fct_stock_snapshot {where_clause} ORDER BY symbol LIMIT ?",
+                params + [limit],
+            ).df()
+            return df.to_dict(orient="records"), int(total), "duckdb"
+
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            where_clause = "WHERE signal != 'NEUTRAL'"
+            params = []
             if signal_type:
                 where_clause = "WHERE signal = %s"
                 params.append(signal_type.strip().upper())
@@ -145,7 +223,8 @@ def fetch_signals(
             total = cur.fetchone()["cnt"]
 
             cur.execute(
-                f"SELECT symbol, date, close_price, ma_7d, ma_20d, signal FROM {schema}.fct_stock_snapshot {where_clause} ORDER BY symbol LIMIT %s;",
+                f"SELECT symbol, date, close_price, ma_7d, ma_20d, signal "
+                f"FROM {schema}.fct_stock_snapshot {where_clause} ORDER BY symbol LIMIT %s;",
                 params + [limit],
             )
             rows = [dict(r) for r in cur.fetchall()]
