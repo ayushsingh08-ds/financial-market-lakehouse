@@ -18,5 +18,9 @@ SELECT
     source
 FROM {{ ref('stg_prices') }}
 {% if is_incremental() %}
-WHERE date >= (SELECT COALESCE(MAX(date), DATE '1900-01-01') - INTERVAL '5' DAY FROM {{ this }})
+    WHERE
+        date >= (
+            SELECT COALESCE(MAX(date), DATE '1900-01-01') - INTERVAL '5 days'
+            FROM {{ this }}
+        )
 {% endif %}
