@@ -257,7 +257,7 @@ WITH volume_ma AS (
         AVG(volume) OVER (
             PARTITION BY symbol
             ORDER BY date ASC
-            ROWS BETWEEN 19 PRECEDING AND CURRENT ROW
+            ROWS BETWEEN 20 PRECEDING AND 1 PRECEDING
         ) AS avg_volume_20d
     FROM main.fct_daily_prices
 )

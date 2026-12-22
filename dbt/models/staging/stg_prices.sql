@@ -10,7 +10,10 @@ WITH source_data AS (
         CAST(volume AS BIGINT) AS volume,
         CAST(ingestion_timestamp AS TIMESTAMP) AS ingestion_timestamp,
         CAST(source AS VARCHAR) AS source
-    FROM READ_PARQUET('storage/silver/*/*/*/*.parquet', hive_partitioning = true)
+    FROM READ_PARQUET(
+        '{{ env_var("SILVER_PATH", "storage/silver") }}/*/*/*/*.parquet',
+        hive_partitioning = true
+    )
 ),
 
 deduplicated_data AS (
