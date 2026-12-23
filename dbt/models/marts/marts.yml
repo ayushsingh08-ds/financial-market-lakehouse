@@ -10,11 +10,14 @@ models:
           - unique
 
   - name: fct_daily_prices
-    description: "Fact table containing daily market prices and volumes"
+    description: "Incremental fact table containing daily market prices and volumes"
     columns:
       - name: symbol
         tests:
           - not_null
+          - relationships:
+              to: ref('dim_symbols')
+              field: symbol
       - name: date
         tests:
           - not_null
@@ -25,6 +28,9 @@ models:
       - name: symbol
         tests:
           - not_null
+          - relationships:
+              to: ref('dim_symbols')
+              field: symbol
       - name: date
         tests:
           - not_null
@@ -35,6 +41,9 @@ models:
       - name: symbol
         tests:
           - not_null
+          - relationships:
+              to: ref('dim_symbols')
+              field: symbol
       - name: date
         tests:
           - not_null
@@ -45,6 +54,9 @@ models:
       - name: symbol
         tests:
           - not_null
+          - relationships:
+              to: ref('dim_symbols')
+              field: symbol
       - name: month_start
         tests:
           - not_null
@@ -56,6 +68,9 @@ models:
         tests:
           - not_null
           - unique
+          - relationships:
+              to: ref('dim_symbols')
+              field: symbol
       - name: date
         tests:
           - not_null

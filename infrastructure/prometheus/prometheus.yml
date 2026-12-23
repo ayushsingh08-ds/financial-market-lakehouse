@@ -18,7 +18,7 @@ scrape_configs:
     static_configs:
       - targets: ['airflow-webserver:8080']
 
-  # Scrape custom pipeline application metrics
+  # Scrape real DuckDB-backed pipeline metrics exporter (port 9100 avoids FastAPI 8000 collision)
   - job_name: 'lakehouse_pipeline'
     static_configs:
-      - targets: ['host.docker.internal:8000']
+      - targets: ['host.docker.internal:9100']

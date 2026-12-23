@@ -1,0 +1,9 @@
+# ==============================================================================
+# FINANCIAL MARKET LAKEHOUSE - PYSPARK & DELTA LAKE DEPENDENCIES
+# ==============================================================================
+# Kept separate from requirements.txt so lightweight CI/API jobs stay fast.
+# Requires Java 17+ (or Java 21) on PATH.
+# ==============================================================================
+
+pyspark==3.5.3
+delta-spark==3.2.1
